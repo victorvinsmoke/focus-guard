@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>FocusGuard — Configuración</title>
+    <link rel="stylesheet" href="theme.css" />
+  </head>
+  <body class="options-body">
+    <main class="options-container stack-lg">
+      <!-- Header -->
+      <header class="row-between wrap">
+        <div class="brand">
+          <span class="brand-icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
+              <path
+                d="M12 2L4 5.5V11.5C4 16.8 7.4 21.5 12 23C16.6 21.5 20 16.8 20 11.5V5.5L12 2Z"
+                fill="white"
+                fill-opacity="0.92"
+              />
+              <circle cx="12" cy="11.5" r="2.7" fill="#4f46e5" />
+            </svg>
+          </span>
+          <div>
+            <h1 class="brand-title" style="font-size: 20px">Configuración de FocusGuard</h1>
+            <p class="text-sm muted">
+              Organiza grupos de estudio con temporizadores o bloqueo permanente y ajusta tus filtros.
+            </p>
+          </div>
+        </div>
+        <span id="protection-badge" class="badge badge-indigo">Protegido</span>
+      </header>
+
+      <!-- Session / Feedback Banners -->
+      <div id="feedback-banner" class="banner hidden"></div>
+
+      <div id="session-unlocked-banner" class="banner banner-emerald row-between wrap hidden">
+        <span id="session-unlocked-text">Edición de seguridad desbloqueada.</span>
+      </div>
+
+      <div id="session-locked-banner" class="banner row-between wrap hidden">
+        <span class="text-sm muted">
+          Crear grupos, añadir sitios o activar/ampliar temporizadores es inmediato. Para reducir filtros o cambiar tu PIN, desbloquea la edición.
+        </span>
+        <button id="unlock-settings-btn" class="btn btn-secondary btn-sm" type="button">
+          Desbloquear ajustes…
+        </button>
+      </div>
+
+      <!-- SECTION 1: Personal PIN -->
+      <section class="section-card stack-md">
+        <div class="row-between">
+          <div>
+            <h2 style="font-size: 16px">1. PIN o contraseña personal</h2>
+            <p class="text-sm muted">
+              Se almacena como hash seguro (PBKDF2-SHA256) localmente en tu navegador.
+            </p>
+          </div>
+          <span id="pin-status-badge" class="badge badge-amber">Sin configurar</span>
+        </div>
+
+        <form id="initial-pin-form" class="stack-sm hidden" autocomplete="off">
+          <div class="row wrap">
+            <div style="flex: 1; min-width: 200px">
+              <label class="label" for="init-pin">Nuevo PIN o contraseña (mín. 4 caracteres)</label>
+              <input id="init-pin" class="input" type="password" placeholder="Ej. 4829 o una frase" />
+            </div>
+            <div style="flex: 1; min-width: 200px">
+              <label class="label" for="init-pin-confirm">Confirmar PIN</label>
+              <input id="init-pin-confirm" class="input" type="password" placeholder="Repite tu PIN" />
+            </div>
+          </div>
+          <div id="init-pin-error" class="text-xs" style="color: #fda4af"></div>
+          <div>
+            <button class="btn btn-primary" type="submit">Guardar PIN personal</button>
+          </div>
+        </form>
+
+        <div id="pin-locked-box" class="stack-sm hidden">
+          <p class="text-sm muted">
+            Tu PIN personal está activo y se pedirá después de la cuenta atrás para desbloqueos o desactivar grupos activos.
+          </p>
+          <div class="row wrap">
+            <button id="pin-unlock-btn" class="btn btn-secondary" type="button">
+              Desbloquear para cambiar o quitar PIN
+            </button>
+            <button id="forgot-pin-btn" class="btn btn-ghost btn-sm" type="button">
+              ¿Olvidaste tu PIN? (espera de 120s)
+            </button>
+          </div>
+        </div>
+
+        <form id="change-pin-form" class="stack-sm hidden" autocomplete="off">
+          <div class="row wrap">
+            <div style="flex: 1; min-width: 200px">
+              <label class="label" for="new-pin">Nuevo PIN o contraseña</label>
+              <input id="new-pin" class="input" type="password" placeholder="Mínimo 4 caracteres" />
+            </div>
+            <div style="flex: 1; min-width: 200px">
+              <label class="label" for="new-pin-confirm">Confirmar nuevo PIN</label>
+              <input id="new-pin-confirm" class="input" type="password" placeholder="Repite el nuevo PIN" />
+            </div>
+          </div>
+          <div id="change-pin-error" class="text-xs" style="color: #fda4af"></div>
+          <div class="row wrap">
+            <button class="btn btn-primary" type="submit">Actualizar PIN</button>
+            <button id="remove-pin-btn" class="btn btn-danger" type="button">Quitar PIN</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- SECTION 2: Active Countdown Duration -->
+      <section class="section-card stack-md">
+        <div>
+          <h2 style="font-size: 16px">2. Cuenta atrás activa</h2>
+          <p class="text-sm muted">
+            Tiempo obligatorio que debes permanecer en la pestaña antes de pasar al PIN (5 a 120 segundos).
+          </p>
+        </div>
+
+        <form id="wait-form" class="stack-sm">
+          <div class="row wrap">
+            <div style="width: 150px">
+              <label class="label" for="wait-input">Segundos</label>
+              <input
+                id="wait-input"
+                class="input"
+                type="number"
+                min="5"
+                max="120"
+                step="1"
+                value="20"
+              />
+            </div>
+            <div class="stack-xs" style="flex: 1">
+              <span class="label" style="margin-bottom: 0">Accesos rápidos</span>
+              <div class="row wrap" id="wait-presets">
+                <button class="btn btn-secondary btn-sm" type="button" data-sec="15">15s</button>
+                <button class="btn btn-secondary btn-sm" type="button" data-sec="20">20s</button>
+                <button class="btn btn-secondary btn-sm" type="button" data-sec="30">30s</button>
+                <button class="btn btn-secondary btn-sm" type="button" data-sec="60">60s</button>
+              </div>
+            </div>
+          </div>
+
+          <p class="text-xs muted">
+            Subir el tiempo se aplica al instante; reducirlo requiere haber desbloqueado los ajustes.
+          </p>
+          <div id="wait-error" class="text-xs" style="color: #fda4af"></div>
+          <div>
+            <button class="btn btn-primary" type="submit">Guardar duración</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- SECTION 3: Block Groups & Timers -->
+      <section class="section-card stack-md">
+        <div class="row-between wrap">
+          <div>
+            <h2 style="font-size: 16px">3. Grupos de bloqueo y temporizadores</h2>
+            <p class="text-sm muted">
+              Crea grupos distintos (ej. <em>Redes sociales</em> permanente, <em>Estudio profundo</em> 2 horas) y actívalos en un clic.
+            </p>
+          </div>
+          <span id="options-group-count" class="badge badge-indigo">0 grupos</span>
+        </div>
+
+        <!-- Create group form -->
+        <form
+          id="create-group-form"
+          class="group-card"
+          style="background: rgba(15, 23, 42, 0.55)"
+          autocomplete="off"
+        >
+          <div class="row wrap">
+            <div style="flex: 2; min-width: 180px">
+              <label class="label" for="create-group-name">Nombre del nuevo grupo</label>
+              <input
+                id="create-group-name"
+                class="input"
+                type="text"
+                maxlength="40"
+                placeholder="Ej. Redes sociales, Estudio profundo, Exámenes..."
+              />
+            </div>
+            <div style="flex: 1; min-width: 140px">
+              <label class="label" for="create-group-mode">Modo inicial</label>
+              <select id="create-group-mode" class="select" style="width: 100%">
+                <option value="permanent">Permanente</option>
+                <option value="timer" selected>Temporizador</option>
+                <option value="off">Inactivo (listo para usar)</option>
+              </select>
+            </div>
+            <div id="create-timer-wrap" style="width: 130px">
+              <label class="label" for="create-group-minutes">Minutos (5–1440)</label>
+              <input
+                id="create-group-minutes"
+                class="input"
+                type="number"
+                min="5"
+                max="1440"
+                value="120"
+              />
+            </div>
+          </div>
+
+          <div id="create-timer-presets" class="chip-bar">
+            <span class="text-xs muted">Atajos:</span>
+            <button class="chip-btn chip-btn-cyan" type="button" data-mins="30">30 min</button>
+            <button class="chip-btn chip-btn-cyan" type="button" data-mins="60">1 hora</button>
+            <button class="chip-btn chip-btn-cyan" type="button" data-mins="120">2 horas</button>
+            <button class="chip-btn chip-btn-cyan" type="button" data-mins="240">4 horas</button>
+          </div>
+
+          <div id="create-group-error" class="text-xs" style="color: #fda4af"></div>
+          <div>
+            <button class="btn btn-primary" type="submit">Crear grupo</button>
+          </div>
+        </form>
+
+        <!-- Groups List -->
+        <div id="options-group-list" class="stack-md"></div>
+
+        <!-- Backup -->
+        <div
+          class="row-between wrap"
+          style="border-top: 1px solid var(--border); padding-top: 14px"
+        >
+          <span class="text-xs muted">
+            Respaldo local en JSON (importar solo añade grupos y dominios nuevos sin borrar los actuales).
+          </span>
+          <div class="row">
+            <button id="export-btn" class="btn btn-secondary btn-sm" type="button">
+              Exportar JSON
+            </button>
+            <button id="import-btn" class="btn btn-secondary btn-sm" type="button">
+              Importar JSON
+            </button>
+            <input id="import-file" type="file" accept="application/json" class="hidden" />
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <script type="module" src="options.js"></script>
+  </body>
+</html>

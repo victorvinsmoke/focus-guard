@@ -1,0 +1,595 @@
+import {
+  ALLOWED_PAUSE_DURATIONS,
+  ALLOWED_UNLOCK_DURATIONS,
+  DEFAULT_WAIT_SECONDS,
+  PIN_RESET_WAIT_SECONDS
+} from "../lib/challenge.js";
+import { normalizeDomain } from "../lib/domain.js";
+import { getActiveGroupsForDomain, isGroupActive } from "../lib/rules.js";
+
+const RING_CIRCUMFERENCE = 2 * Math.PI * 68;
+
+const params = new URLSearchParams(window.location.search);
+const action = params.get("action") || "unlock";
+const domain = normalizeDomain(params.get("domain") || "");
+const groupId = params.get("groupId") || null;
+let targetUrl = params.get("target") || null;
+
+// Elements
+const actionBadge = document.getElementById("action-badge");
+const pageTitle = document.getElementById("page-title");
+const pageSubtitle = document.getElementById("page-subtitle");
+const targetDomainRow = document.getElementById("target-domain-row");
+const targetDomainPill = document.getElementById("target-domain-pill");
+const groupContextRow = document.getElementById("group-context-row");
+
+const stepPill1 = document.getElementById("step-pill-1");
+const stepPill2 = document.getElementById("step-pill-2");
+const stepPill3 = document.getElementById("step-pill-3");
+const step2Label = document.getElementById("step-2-label");
+const step3Label = document.getElementById("step-3-label");
+
+const globalError = document.getElementById("global-error");
+const panelStep1 = document.getElementById("panel-step-1");
+const panelStep2 = document.getElementById("panel-step-2");
+const panelStep3 = document.getElementById("panel-step-3");
+const panelDone = document.getElementById("panel-done");
+const secondaryFooter = document.getElementById("secondary-footer");
+
+const ringProgress = document.getElementById("ring-progress");
+const countdownSeconds = document.getElementById("countdown-seconds");
+const countdownCaption = document.getElementById("countdown-caption");
+const pauseNotice = document.getElementById("pause-notice");
+const step1Hint = document.getElementById("step1-hint");
+const backToWorkBtn = document.getElementById("back-to-work-btn");
+const startChallengeBtn = document.getElementById("start-challenge-btn");
+
+const pinForm = document.getElementById("pin-form");
+const pinInput = document.getElementById("pin-input");
+const togglePinVisibility = document.getElementById("toggle-pin-visibility");
+const pinError = document.getElementById("pin-error");
+const verifyPinBtn = document.getElementById("verify-pin-btn");
+
+const noPinWarning = document.getElementById("no-pin-warning");
+const step3PassedBanner = document.getElementById("step3-passed-banner");
+const durationSection = document.getElementById("duration-section");
+const durationLabel = document.getElementById("duration-label");
+const durationGrid = document.getElementById("duration-grid");
+const durationNote = document.getElementById("duration-note");
+const confirmDescription = document.getElementById("confirm-description");
+const completeBtn = document.getElementById("complete-btn");
+
+const doneMessage = document.getElementById("done-message");
+const doneCloseBtn = document.getElementById("done-close-btn");
+const cancelBtn = document.getElementById("cancel-btn");
+
+let requiredWaitSeconds = DEFAULT_WAIT_SECONDS;
+let hasPin = false;
+let challengeId = null;
+let verifiedPin = "";
+let targetGroup = null;
+let selectedDuration =
+  action === "pause" ? ALLOWED_PAUSE_DURATIONS[0] : ALLOWED_UNLOCK_DURATIONS[0];
+
+let countdownInterval = null;
+let activeElapsedMs = 0;
+let lastTickAt = 0;
+let challengeStarted = false;
+
+function formatRemaining(expiresAt) {
+  const diffSec = Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000));
+  if (diffSec < 60) return `${diffSec}s`;
+  const totalMins = Math.ceil(diffSec / 60);
+  if (totalMins < 60) return `${totalMins} min`;
+  const hours = Math.floor(totalMins / 60);
+  const mins = totalMins % 60;
+  return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+}
+
+function showError(msg) {
+  if (!msg) {
+    globalError.classList.add("hidden");
+    globalError.textContent = "";
+    return;
+  }
+  globalError.textContent = msg;
+  globalError.classList.remove("hidden");
+}
+
+function closeCurrentTab() {
+  if (chrome?.tabs?.getCurrent) {
+    chrome.tabs.getCurrent((tab) => {
+      if (tab?.id) {
+        chrome.tabs.remove(tab.id);
+      } else {
+        window.close();
+      }
+    });
+  } else {
+    window.close();
+  }
+}
+
+function isTabActive() {
+  return document.visibilityState === "visible" && document.hasFocus();
+}
+
+function setRing(fractionRemaining, state = "running") {
+  const clamped = Math.max(0, Math.min(1, fractionRemaining));
+  const offset = RING_CIRCUMFERENCE * (1 - clamped);
+  ringProgress.style.strokeDasharray = String(RING_CIRCUMFERENCE);
+  ringProgress.style.strokeDashoffset = String(offset);
+  ringProgress.classList.toggle("paused", state === "paused");
+  ringProgress.classList.toggle("complete", state === "complete");
+}
+
+function updateStepper(currentStep) {
+  const pills = [stepPill1, stepPill2, stepPill3];
+  pills.forEach((pill, index) => {
+    const stepNum = index + 1;
+    pill.classList.remove("active", "done");
+    if (stepNum < currentStep) pill.classList.add("done");
+    else if (stepNum === currentStep) pill.classList.add("active");
+  });
+}
+
+function renderGroupBadges(groups) {
+  groupContextRow.textContent = "";
+  if (!groups || groups.length === 0) {
+    groupContextRow.classList.add("hidden");
+    return;
+  }
+  const now = Date.now();
+  for (const g of groups) {
+    const badge = document.createElement("span");
+    if (g.mode === "timer" && g.blockedUntil && g.blockedUntil > now) {
+      badge.className = "badge badge-cyan";
+      badge.textContent = `Grupo «${g.name}» · ⏱ ${formatRemaining(g.blockedUntil)}`;
+    } else if (g.mode === "permanent") {
+      badge.className = "badge badge-indigo";
+      badge.textContent = `Grupo «${g.name}» · Permanente`;
+    } else {
+      badge.className = "badge badge-muted";
+      badge.textContent = `Grupo «${g.name}»`;
+    }
+    groupContextRow.appendChild(badge);
+  }
+  groupContextRow.classList.remove("hidden");
+}
+
+function configureCopy() {
+  if (domain) {
+    targetDomainPill.textContent = domain;
+    targetDomainRow.classList.remove("hidden");
+  }
+
+  const groupLabel = targetGroup ? `«${targetGroup.name}»` : "este grupo";
+
+  switch (action) {
+    case "remove":
+      document.title = `FocusGuard — Quitar ${domain || "sitio"}`;
+      actionBadge.textContent = "Protección de lista";
+      actionBadge.className = "badge badge-amber";
+      pageTitle.textContent = targetGroup
+        ? `¿Quitar sitio de ${groupLabel}?`
+        : "¿Quitar sitio de tu lista de bloqueo?";
+      pageSubtitle.textContent =
+        "Para evitar cambios impulsivos en un grupo activo, debes superar los filtros de desbloqueo.";
+      startChallengeBtn.textContent = "Iniciar verificación para quitar";
+      step3Label.textContent = "Eliminar";
+      confirmDescription.textContent = targetGroup
+        ? `Al confirmar, ${domain} se eliminará del grupo ${groupLabel}.`
+        : `Al confirmar, ${domain} dejará de estar bloqueado.`;
+      confirmDescription.classList.remove("hidden");
+      completeBtn.textContent = `Quitar ${domain || "sitio"}`;
+      completeBtn.className = "btn btn-danger btn-lg btn-block";
+      break;
+
+    case "deactivate_group":
+      document.title = `FocusGuard — Desactivar ${targetGroup?.name || "grupo"}`;
+      actionBadge.textContent = "Grupo activo";
+      actionBadge.className = "badge badge-amber";
+      pageTitle.textContent = `¿Desactivar el grupo ${groupLabel}?`;
+      pageSubtitle.textContent =
+        targetGroup?.mode === "timer" && targetGroup?.blockedUntil
+          ? `Aún quedan ${formatRemaining(targetGroup.blockedUntil)} en el temporizador de este grupo. Supera los filtros si quieres detenerlo antes.`
+          : "Este grupo está bloqueado de forma permanente. Supera los filtros para desactivarlo.";
+      startChallengeBtn.textContent = "Iniciar verificación para desactivar";
+      step3Label.textContent = "Desactivar";
+      confirmDescription.textContent = `El grupo ${groupLabel} pasará a estado inactivo (sus páginas seguirán guardadas para futuras sesiones).`;
+      confirmDescription.classList.remove("hidden");
+      completeBtn.textContent = `Desactivar ${groupLabel}`;
+      completeBtn.className = "btn btn-danger btn-lg btn-block";
+      break;
+
+    case "delete_group":
+      document.title = `FocusGuard — Eliminar ${targetGroup?.name || "grupo"}`;
+      actionBadge.textContent = "Grupo activo";
+      actionBadge.className = "badge badge-danger";
+      pageTitle.textContent = `¿Eliminar el grupo ${groupLabel}?`;
+      pageSubtitle.textContent =
+        "Este grupo está protegiendo tu sesión ahora mismo. Supera los filtros para eliminarlo por completo.";
+      startChallengeBtn.textContent = "Iniciar verificación para eliminar";
+      step3Label.textContent = "Eliminar";
+      confirmDescription.textContent = `Se eliminará definitivamente el grupo ${groupLabel} y su lista de páginas.`;
+      confirmDescription.classList.remove("hidden");
+      completeBtn.textContent = `Eliminar ${groupLabel}`;
+      completeBtn.className = "btn btn-danger btn-lg btn-block";
+      break;
+
+    case "pause":
+      document.title = "FocusGuard — Pausar bloqueo";
+      actionBadge.textContent = "Pausa temporal";
+      actionBadge.className = "badge badge-amber";
+      pageTitle.textContent = "¿Pausar todo FocusGuard temporalmente?";
+      pageSubtitle.textContent =
+        "Supera los filtros para pausar temporalmente todos los grupos activos.";
+      startChallengeBtn.textContent = "Iniciar verificación para pausar";
+      step3Label.textContent = "Duración";
+      durationLabel.textContent = "Elige cuánto tiempo pausar el bloqueador";
+      durationNote.textContent =
+        "Al finalizar la pausa, FocusGuard reactivará automáticamente tus grupos.";
+      completeBtn.textContent = "Pausar bloqueador";
+      break;
+
+    case "settings":
+      document.title = "FocusGuard — Desbloquear ajustes";
+      actionBadge.textContent = "Ajustes protegidos";
+      actionBadge.className = "badge badge-indigo";
+      pageTitle.textContent = "Desbloquear edición de ajustes";
+      pageSubtitle.textContent =
+        "Supera los filtros para poder reducir el tiempo de espera o cambiar tu PIN.";
+      startChallengeBtn.textContent = "Iniciar verificación de ajustes";
+      step3Label.textContent = "Abrir ajustes";
+      confirmDescription.textContent =
+        "Se abrirá una ventana de edición de 5 minutos en la página de Configuración.";
+      confirmDescription.classList.remove("hidden");
+      completeBtn.textContent = "Desbloquear y volver a Configuración";
+      break;
+
+    case "reset_pin":
+      document.title = "FocusGuard — Recuperación de PIN";
+      actionBadge.textContent = "Recuperación de PIN";
+      actionBadge.className = "badge badge-amber";
+      pageTitle.textContent = "Restablecer PIN olvidado";
+      pageSubtitle.textContent = `Si olvidaste tu PIN, puedes restablecerlo completando una espera activa extendida de ${PIN_RESET_WAIT_SECONDS} segundos.`;
+      startChallengeBtn.textContent = `Iniciar espera de ${PIN_RESET_WAIT_SECONDS} segundos`;
+      step2Label.textContent = "Omitido";
+      step3Label.textContent = "Restablecer";
+      confirmDescription.textContent =
+        "Se eliminará el PIN anterior y te llevaremos a Configuración para crear uno nuevo.";
+      confirmDescription.classList.remove("hidden");
+      completeBtn.textContent = "Restablecer PIN ahora";
+      break;
+
+    case "unlock":
+    default:
+      document.title = `FocusGuard — ${domain || "Sitio bloqueado"}`;
+      actionBadge.textContent = "Sitio bloqueado";
+      actionBadge.className = "badge badge-indigo";
+      pageTitle.textContent = domain
+        ? `¿Seguro que quieres entrar a ${domain}?`
+        : "Este sitio está bloqueado";
+      pageSubtitle.textContent =
+        "Has bloqueado esta página para proteger tu estudio. Supera los filtros si necesitas un acceso breve.";
+      startChallengeBtn.textContent = "Iniciar filtros de desbloqueo";
+      step3Label.textContent = "Acceso";
+      durationLabel.textContent = "Elige cuánto tiempo quieres desbloquearlo";
+      durationNote.textContent =
+        "Al terminar el tiempo, la pestaña volverá a bloquearse automáticamente.";
+      completeBtn.textContent = "Desbloquear temporalmente";
+      break;
+  }
+}
+
+function renderDurationPicker(options) {
+  durationSection.classList.remove("hidden");
+  durationGrid.textContent = "";
+
+  for (const mins of options) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `duration-option${mins === selectedDuration ? " selected" : ""}`;
+    btn.dataset.minutes = String(mins);
+
+    const val = document.createElement("span");
+    val.className = "duration-value";
+    val.textContent = String(mins);
+
+    const unit = document.createElement("span");
+    unit.className = "duration-unit";
+    unit.textContent = "minutos";
+
+    btn.appendChild(val);
+    btn.appendChild(unit);
+
+    btn.addEventListener("click", () => {
+      selectedDuration = mins;
+      for (const el of durationGrid.querySelectorAll(".duration-option")) {
+        el.classList.toggle("selected", Number(el.dataset.minutes) === mins);
+      }
+    });
+
+    durationGrid.appendChild(btn);
+  }
+}
+
+function enterStep2() {
+  panelStep1.classList.add("hidden");
+  panelStep2.classList.remove("hidden");
+  secondaryFooter.classList.remove("hidden");
+  updateStepper(2);
+  pinInput.focus();
+}
+
+function enterStep3() {
+  panelStep1.classList.add("hidden");
+  panelStep2.classList.add("hidden");
+  panelStep3.classList.remove("hidden");
+  secondaryFooter.classList.remove("hidden");
+  updateStepper(3);
+
+  if (!hasPin && action !== "reset_pin") {
+    noPinWarning.classList.remove("hidden");
+    step3PassedBanner.classList.add("hidden");
+  } else {
+    noPinWarning.classList.add("hidden");
+    step3PassedBanner.classList.remove("hidden");
+  }
+
+  if (action === "unlock") {
+    renderDurationPicker(ALLOWED_UNLOCK_DURATIONS);
+  } else if (action === "pause") {
+    renderDurationPicker(ALLOWED_PAUSE_DURATIONS);
+  }
+}
+
+function finishCountdown() {
+  clearInterval(countdownInterval);
+  countdownInterval = null;
+  setRing(0, "complete");
+  countdownSeconds.textContent = "0";
+  countdownCaption.textContent = "completado";
+  pauseNotice.classList.add("hidden");
+
+  if (hasPin && action !== "reset_pin") {
+    enterStep2();
+  } else {
+    enterStep3();
+  }
+}
+
+function tickCountdown() {
+  const now = performance.now();
+  const delta = Math.min(250, Math.max(0, now - lastTickAt));
+  lastTickAt = now;
+
+  const totalMs = requiredWaitSeconds * 1000;
+
+  if (isTabActive()) {
+    activeElapsedMs = Math.min(totalMs, activeElapsedMs + delta);
+    pauseNotice.classList.add("hidden");
+    const remainingMs = Math.max(0, totalMs - activeElapsedMs);
+    countdownSeconds.textContent = String(Math.ceil(remainingMs / 1000));
+    countdownCaption.textContent = remainingMs <= 1000 ? "segundo" : "segundos";
+    setRing(remainingMs / totalMs, "running");
+
+    if (activeElapsedMs >= totalMs) {
+      finishCountdown();
+    }
+  } else {
+    pauseNotice.classList.remove("hidden");
+    const remainingMs = Math.max(0, totalMs - activeElapsedMs);
+    setRing(remainingMs / totalMs, "paused");
+    countdownCaption.textContent = "en pausa";
+  }
+}
+
+async function startChallenge() {
+  if (challengeStarted) return;
+  showError("");
+  startChallengeBtn.disabled = true;
+  startChallengeBtn.textContent = "Iniciando…";
+
+  const res = await chrome.runtime.sendMessage({
+    type: "START_CHALLENGE",
+    action,
+    domain,
+    groupId
+  });
+
+  if (!res?.ok) {
+    startChallengeBtn.disabled = false;
+    startChallengeBtn.textContent = "Reintentar";
+    showError(res?.error || "No se pudo iniciar la verificación.");
+    return;
+  }
+
+  challengeId = res.challengeId;
+  requiredWaitSeconds = res.requiredWaitSeconds;
+  hasPin = Boolean(res.hasPin);
+  if (!targetUrl && res.targetUrl) {
+    targetUrl = res.targetUrl;
+  }
+
+  challengeStarted = true;
+  activeElapsedMs = 0;
+  lastTickAt = performance.now();
+
+  startChallengeBtn.classList.add("hidden");
+  step1Hint.textContent = "Espera en esta pestaña hasta que el contador llegue a 0.";
+
+  countdownSeconds.textContent = String(requiredWaitSeconds);
+  setRing(1, "running");
+
+  countdownInterval = setInterval(tickCountdown, 100);
+}
+
+function triggerPinCooldown(seconds = 2) {
+  let left = seconds;
+  pinInput.disabled = true;
+  verifyPinBtn.disabled = true;
+  verifyPinBtn.textContent = `Espera ${left}s…`;
+
+  const timer = setInterval(() => {
+    left -= 1;
+    if (left <= 0) {
+      clearInterval(timer);
+      pinInput.disabled = false;
+      verifyPinBtn.disabled = false;
+      verifyPinBtn.textContent = "Verificar PIN";
+      pinInput.value = "";
+      pinInput.focus();
+    } else {
+      verifyPinBtn.textContent = `Espera ${left}s…`;
+    }
+  }, 1000);
+}
+
+pinForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  pinError.textContent = "";
+  showError("");
+
+  const candidate = pinInput.value.trim();
+  if (!candidate) {
+    pinError.textContent = "Introduce tu PIN personal.";
+    return;
+  }
+
+  verifyPinBtn.disabled = true;
+  verifyPinBtn.textContent = "Verificando…";
+
+  const res = await chrome.runtime.sendMessage({
+    type: "VERIFY_PIN_STEP",
+    challengeId,
+    pin: candidate
+  });
+
+  if (!res?.ok) {
+    pinError.textContent = res?.error || "PIN incorrecto.";
+    if (res?.code === "INVALID_PIN") {
+      triggerPinCooldown(2);
+    } else {
+      verifyPinBtn.disabled = false;
+      verifyPinBtn.textContent = "Verificar PIN";
+      showError(res?.error);
+    }
+    return;
+  }
+
+  verifiedPin = candidate;
+  enterStep3();
+});
+
+togglePinVisibility.addEventListener("click", () => {
+  const showing = pinInput.type === "text";
+  pinInput.type = showing ? "password" : "text";
+  togglePinVisibility.textContent = showing ? "Mostrar" : "Ocultar";
+});
+
+completeBtn.addEventListener("click", async () => {
+  showError("");
+  completeBtn.disabled = true;
+  const previousText = completeBtn.textContent;
+  completeBtn.textContent = "Aplicando…";
+
+  const res = await chrome.runtime.sendMessage({
+    type: "COMPLETE_CHALLENGE",
+    challengeId,
+    pin: verifiedPin,
+    durationMinutes: selectedDuration,
+    targetUrl
+  });
+
+  if (!res?.ok) {
+    completeBtn.disabled = false;
+    completeBtn.textContent = previousText;
+    showError(res?.error || "No se pudo completar la acción.");
+    return;
+  }
+
+  if (res.redirectUrl) {
+    window.location.replace(res.redirectUrl);
+    return;
+  }
+
+  panelStep3.classList.add("hidden");
+  secondaryFooter.classList.add("hidden");
+  panelDone.classList.remove("hidden");
+  updateStepper(4);
+
+  const gName = targetGroup ? `«${targetGroup.name}»` : "el grupo";
+  if (action === "remove") {
+    doneMessage.textContent = targetGroup
+      ? `Se ha eliminado ${domain} del grupo ${gName}.`
+      : `Se ha eliminado ${domain} de tu lista de bloqueo.`;
+  } else if (action === "deactivate_group") {
+    doneMessage.textContent = `El grupo ${gName} se ha desactivado.`;
+  } else if (action === "delete_group") {
+    doneMessage.textContent = `El grupo ${gName} se ha eliminado.`;
+  } else if (action === "pause") {
+    doneMessage.textContent = `FocusGuard está en pausa durante ${selectedDuration} minutos.`;
+  }
+});
+
+startChallengeBtn.addEventListener("click", startChallenge);
+backToWorkBtn.addEventListener("click", closeCurrentTab);
+cancelBtn.addEventListener("click", closeCurrentTab);
+doneCloseBtn.addEventListener("click", closeCurrentTab);
+
+window.addEventListener("visibilitychange", () => {
+  if (challengeStarted && countdownInterval) tickCountdown();
+});
+window.addEventListener("blur", () => {
+  if (challengeStarted && countdownInterval) tickCountdown();
+});
+window.addEventListener("focus", () => {
+  if (challengeStarted && countdownInterval) {
+    lastTickAt = performance.now();
+    tickCountdown();
+  }
+});
+
+async function init() {
+  setRing(1, "running");
+
+  try {
+    const res = await chrome.runtime.sendMessage({ type: "GET_STATE" });
+    if (res?.ok) {
+      hasPin = Boolean(res.state.settings.hasPin);
+      requiredWaitSeconds =
+        action === "reset_pin"
+          ? PIN_RESET_WAIT_SECONDS
+          : res.state.settings.waitSeconds;
+      countdownSeconds.textContent = String(requiredWaitSeconds);
+      if (!hasPin && action !== "reset_pin") {
+        step2Label.textContent = "Sin PIN";
+      }
+
+      if (groupId) {
+        targetGroup = (res.state.groups || []).find((g) => g.id === groupId) || null;
+        if (targetGroup && isGroupActive(targetGroup)) {
+          renderGroupBadges([targetGroup]);
+        }
+      } else if (action === "unlock" && domain) {
+        const blockingGroups = getActiveGroupsForDomain(domain, res.state);
+        renderGroupBadges(blockingGroups);
+      }
+    }
+  } catch (err) {
+    showError(err?.message || "Error al conectar con FocusGuard.");
+  }
+
+  configureCopy();
+
+  if ((action === "unlock" || action === "remove") && !domain) {
+    showError("No se especificó ningún dominio válido en la dirección.");
+    startChallengeBtn.disabled = true;
+  } else if ((action === "deactivate_group" || action === "delete_group") && !groupId) {
+    showError("No se especificó ningún grupo válido.");
+    startChallengeBtn.disabled = true;
+  }
+}
+
+init();

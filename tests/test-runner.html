@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>FocusGuard Unit Tests</title>
+  </head>
+  <body>
+    <pre id="test-output">Running...</pre>
+    <script>
+      window.addEventListener("error", (e) => {
+        document.getElementById("test-output").textContent = "ERROR: " + (e.message || e);
+      });
+      window.addEventListener("unhandledrejection", (e) => {
+        document.getElementById("test-output").textContent = "REJECTION: " + (e.reason?.stack || e.reason);
+      });
+    </script>
+    <script type="module" src="unit.test.js"></script>
+  </body>
+</html>

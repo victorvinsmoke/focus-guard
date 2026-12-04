@@ -1,0 +1,44 @@
+{
+  "manifest_version": 3,
+  "name": "FocusGuard — Bloqueador con Filtros",
+  "version": "1.0.0",
+  "description": "Bloquea páginas web distractoras y exige cuenta atrás activa y PIN personal para desbloqueos temporales o cambios en la lista.",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "permissions": [
+    "storage",
+    "alarms",
+    "declarativeNetRequest",
+    "tabs"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "src/background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "src/ui/popup.html",
+    "default_title": "FocusGuard",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "options_page": "src/ui/options.html",
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "src/ui/blocked.html"
+      ],
+      "matches": [
+        "<all_urls>"
+      ]
+    }
+  ]
+}

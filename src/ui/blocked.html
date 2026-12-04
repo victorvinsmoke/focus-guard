@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>FocusGuard — Acceso restringido</title>
+    <link rel="stylesheet" href="theme.css" />
+  </head>
+  <body class="blocked-body">
+    <main class="card blocked-container stack-lg">
+      <!-- Top Header -->
+      <header class="stack-sm">
+        <div class="row-between">
+          <div class="brand">
+            <span class="brand-icon" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
+                <path
+                  d="M12 2L4 5.5V11.5C4 16.8 7.4 21.5 12 23C16.6 21.5 20 16.8 20 11.5V5.5L12 2Z"
+                  fill="white"
+                  fill-opacity="0.92"
+                />
+                <circle cx="12" cy="11.5" r="2.7" fill="#4f46e5" />
+              </svg>
+            </span>
+            <span class="brand-title">FocusGuard</span>
+          </div>
+          <span id="action-badge" class="badge badge-indigo">Bloqueo activo</span>
+        </div>
+
+        <div class="stack-xs" style="margin-top: 4px">
+          <h1 id="page-title" style="font-size: 22px; letter-spacing: -0.02em">
+            Sitio bloqueado
+          </h1>
+          <p id="page-subtitle" class="muted">
+            Tómate un momento para decidir si realmente necesitas entrar ahora.
+          </p>
+          <div id="target-domain-row" class="hidden" style="margin-top: 4px">
+            <span id="target-domain-pill" class="badge badge-danger mono"></span>
+          </div>
+          <div id="group-context-row" class="row wrap hidden" style="gap: 6px; margin-top: 4px"></div>
+        </div>
+      </header>
+
+      <!-- Stepper -->
+      <nav class="stepper" aria-label="Pasos de verificación">
+        <div id="step-pill-1" class="step-pill active">
+          <span class="step-num">1</span>
+          <span>Espera activa</span>
+        </div>
+        <div id="step-pill-2" class="step-pill">
+          <span class="step-num">2</span>
+          <span id="step-2-label">PIN personal</span>
+        </div>
+        <div id="step-pill-3" class="step-pill">
+          <span class="step-num">3</span>
+          <span id="step-3-label">Confirmar</span>
+        </div>
+      </nav>
+
+      <!-- Global Error Banner -->
+      <div id="global-error" class="banner banner-danger hidden"></div>
+
+      <!-- STEP 1: Active Countdown -->
+      <section id="panel-step-1" class="stack-md">
+        <div class="countdown-wrap">
+          <svg class="countdown-svg" viewBox="0 0 156 156" aria-hidden="true">
+            <circle class="countdown-track" cx="78" cy="78" r="68"></circle>
+            <circle
+              id="ring-progress"
+              class="countdown-progress"
+              cx="78"
+              cy="78"
+              r="68"
+              stroke-dasharray="427.26"
+              stroke-dashoffset="0"
+            ></circle>
+          </svg>
+          <div class="countdown-center">
+            <span id="countdown-seconds" class="countdown-seconds">20</span>
+            <span id="countdown-caption" class="countdown-label">segundos</span>
+          </div>
+        </div>
+
+        <div id="pause-notice" class="banner banner-amber hidden" style="text-align: center">
+          Contador en pausa: mantén esta pestaña visible y activa para continuar.
+        </div>
+
+        <p id="step1-hint" class="text-sm muted" style="text-align: center">
+          La cuenta atrás solo avanza mientras permaneces en esta pestaña.
+        </p>
+
+        <div class="stack-sm">
+          <button id="back-to-work-btn" class="btn btn-primary btn-lg btn-block" type="button">
+            Volver al trabajo (cerrar pestaña)
+          </button>
+          <button id="start-challenge-btn" class="btn btn-secondary btn-lg btn-block" type="button">
+            Iniciar filtros de desbloqueo
+          </button>
+        </div>
+      </section>
+
+      <!-- STEP 2: Personal PIN -->
+      <section id="panel-step-2" class="stack-md hidden">
+        <div class="banner banner-emerald">
+          Filtro 1 completado. Introduce tu PIN o contraseña personal para continuar.
+        </div>
+
+        <form id="pin-form" class="stack-sm" autocomplete="off">
+          <div>
+            <label class="label" for="pin-input">PIN o contraseña personal</label>
+            <div class="row">
+              <input
+                id="pin-input"
+                class="input"
+                type="password"
+                placeholder="Introduce tu PIN"
+                autocomplete="current-password"
+              />
+              <button
+                id="toggle-pin-visibility"
+                class="btn btn-secondary"
+                type="button"
+                style="flex-shrink: 0"
+              >
+                Mostrar
+              </button>
+            </div>
+          </div>
+
+          <div id="pin-error" class="text-sm" style="color: #fda4af"></div>
+
+          <button id="verify-pin-btn" class="btn btn-primary btn-lg btn-block" type="submit">
+            Verificar PIN
+          </button>
+        </form>
+      </section>
+
+      <!-- STEP 3: Final Confirmation / Duration -->
+      <section id="panel-step-3" class="stack-md hidden">
+        <div id="no-pin-warning" class="banner banner-amber hidden">
+          Aún no tienes un PIN configurado. Te recomendamos añadir uno en
+          <a href="options.html" target="_blank">Configuración</a> para reforzar el bloqueo.
+        </div>
+
+        <div id="step3-passed-banner" class="banner banner-emerald">
+          Todos los filtros superados.
+        </div>
+
+        <div id="duration-section" class="stack-sm hidden">
+          <label class="label" id="duration-label">Elige la duración del acceso temporal</label>
+          <div id="duration-grid" class="duration-grid"></div>
+          <p id="duration-note" class="text-xs muted">
+            Cuando finalice el tiempo, el sitio volverá a bloquearse automáticamente.
+          </p>
+        </div>
+
+        <p id="confirm-description" class="text-sm muted hidden"></p>
+
+        <button id="complete-btn" class="btn btn-primary btn-lg btn-block" type="button">
+          Confirmar
+        </button>
+      </section>
+
+      <!-- SUCCESS STATE (for remove / pause actions) -->
+      <section id="panel-done" class="stack-md hidden">
+        <div class="banner banner-emerald" id="done-message">
+          Acción completada correctamente.
+        </div>
+        <div class="row">
+          <button id="done-close-btn" class="btn btn-primary btn-block" type="button">
+            Cerrar pestaña
+          </button>
+          <a href="options.html" class="btn btn-secondary btn-block">Abrir configuración</a>
+        </div>
+      </section>
+
+      <!-- Always-available escape hatch when past step 1 -->
+      <footer id="secondary-footer" class="hidden" style="text-align: center">
+        <button id="cancel-btn" class="btn btn-ghost btn-sm" type="button">
+          Cancelar y volver al trabajo
+        </button>
+      </footer>
+    </main>
+
+    <script type="module" src="blocked.js"></script>
+  </body>
+</html>
