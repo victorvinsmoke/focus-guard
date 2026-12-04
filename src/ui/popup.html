@@ -8,7 +8,6 @@
   </head>
   <body class="popup-body">
     <div class="stack-md">
-      <!-- Header -->
       <header class="row-between">
         <div class="brand">
           <span class="brand-icon" aria-hidden="true">
@@ -29,7 +28,6 @@
         <span class="badge badge-emerald" id="status-badge">Activo</span>
       </header>
 
-      <!-- Paused banner -->
       <div id="paused-banner" class="banner banner-amber row-between hidden">
         <span id="paused-text">Bloqueador en pausa</span>
         <button id="resume-btn" class="btn btn-sm btn-secondary" type="button">
@@ -37,7 +35,6 @@
         </button>
       </div>
 
-      <!-- Missing PIN reminder -->
       <div id="pin-banner" class="banner banner-indigo stack-xs hidden">
         <div>
           <strong>Falta el 2.º filtro:</strong> configura tu PIN personal para reforzar los desbloqueos.
@@ -49,7 +46,6 @@
         </div>
       </div>
 
-      <!-- Current tab + quick add to selected group -->
       <section class="section-card stack-sm" style="padding: 12px 14px">
         <div class="row-between">
           <div class="stack-xs" style="gap: 2px; min-width: 0">
@@ -88,7 +84,6 @@
         </form>
       </section>
 
-      <!-- Groups section -->
       <section class="stack-xs">
         <div class="row-between">
           <span class="label" style="margin-bottom: 0">
@@ -99,7 +94,6 @@
           </button>
         </div>
 
-        <!-- Inline new group mini-form -->
         <form id="new-group-form" class="section-card stack-sm hidden" style="padding: 10px 12px" autocomplete="off">
           <div class="row" style="gap: 6px">
             <input
@@ -129,7 +123,6 @@
         <div id="group-list" class="domain-list popup-list-scroll"></div>
       </section>
 
-      <!-- Footer -->
       <footer class="row-between" style="border-top: 1px solid var(--border); padding-top: 10px">
         <button id="pause-btn" class="btn btn-ghost btn-sm" type="button">
           Pausar todo…

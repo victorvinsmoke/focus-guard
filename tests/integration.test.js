@@ -1,4 +1,3 @@
-// Minimal Chrome MV3 API mock to test src/background.js end-to-end in real Chromium
 const localStore = {};
 const sessionStore = {};
 let dynamicRules = [];
@@ -12,46 +11,46 @@ const updatedTabs = [];
 let messageHandler = null;
 let alarmHandler = null;
 
-function makeStorageArea(backing) {
+function createStorageMock(backingStore) {
   return {
     async get(key) {
-      if (typeof key === "string") return { [key]: backing[key] };
-      return { ...backing };
+      if (typeof key === "string") return { [key]: backingStore[key] };
+      return { ...backingStore };
     },
-    async set(obj) {
-      Object.assign(backing, obj);
+    async set(entries) {
+      Object.assign(backingStore, entries);
     }
   };
 }
 
 globalThis.chrome = {
   runtime: {
-    getURL: (p) => `chrome-extension://test-ext-id/${p.replace(/^\/+/, "")}`,
+    getURL: (path) => `chrome-extension://test-ext-id/${path.replace(/^\/+/, "")}`,
     onInstalled: { addListener: () => {} },
     onStartup: { addListener: () => {} },
     onMessage: {
-      addListener: (fn) => {
-        messageHandler = fn;
+      addListener: (listener) => {
+        messageHandler = listener;
       }
     }
   },
   storage: {
-    local: makeStorageArea(localStore),
-    session: makeStorageArea(sessionStore)
+    local: createStorageMock(localStore),
+    session: createStorageMock(sessionStore)
   },
   declarativeNetRequest: {
     async getDynamicRules() {
       return [...dynamicRules];
     },
     async updateDynamicRules({ removeRuleIds = [], addRules = [] }) {
-      const removeSet = new Set(removeRuleIds);
-      dynamicRules = dynamicRules.filter((r) => !removeSet.has(r.id)).concat(addRules);
+      const removedIds = new Set(removeRuleIds);
+      dynamicRules = dynamicRules.filter((rule) => !removedIds.has(rule.id)).concat(addRules);
     }
   },
   alarms: {
     onAlarm: {
-      addListener: (fn) => {
-        alarmHandler = fn;
+      addListener: (listener) => {
+        alarmHandler = listener;
       }
     },
     async getAll() {
@@ -75,24 +74,24 @@ globalThis.chrome = {
     onUpdated: { addListener: () => {} },
     onRemoved: { addListener: () => {} },
     async query() {
-      return openTabs.map((t) => ({ ...t }));
+      return openTabs.map((tab) => ({ ...tab }));
     },
     async update(tabId, props) {
       updatedTabs.push({ tabId, ...props });
-      const found = openTabs.find((t) => t.id === tabId);
-      if (found && props.url) found.url = props.url;
+      const existingTab = openTabs.find((tab) => tab.id === tabId);
+      if (existingTab && props.url) existingTab.url = props.url;
     }
   }
 };
 
-function dispatch(msg, sender = { tab: { id: 101 } }) {
+function dispatch(message, sender = { tab: { id: 101 } }) {
   return new Promise((resolve) => {
-    messageHandler(msg, sender, resolve);
+    messageHandler(message, sender, resolve);
   });
 }
 
-function assert(cond, msg) {
-  if (!cond) throw new Error(msg);
+function assert(condition, message) {
+  if (!condition) throw new Error(message);
 }
 
 const results = [];
@@ -110,181 +109,211 @@ await import("../src/background.js");
 let studyGroupId = null;
 
 await test("ADD_DOMAIN blocks site in default permanent group and redirects open tab", async () => {
-  const res = await dispatch({ type: "ADD_DOMAIN", domain: "https://www.youtube.com/watch?v=1" });
-  assert(res.ok && res.domain === "youtube.com", "ADD_DOMAIN failed");
+  const response = await dispatch({
+    type: "ADD_DOMAIN",
+    domain: "https://www.youtube.com/watch?v=1"
+  });
+  assert(response.ok && response.domain === "youtube.com", "ADD_DOMAIN failed");
   assert(
-    dynamicRules.some((r) => r.condition.urlFilter === "||youtube.com^"),
+    dynamicRules.some((rule) => rule.condition.urlFilter === "||youtube.com^"),
     "Missing youtube DNR rule"
   );
   assert(
-    updatedTabs.some((u) => u.tabId === 101 && u.url.includes("blocked.html?domain=youtube.com")),
+    updatedTabs.some((update) => update.tabId === 101 && update.url.includes("blocked.html?domain=youtube.com")),
     "Open youtube tab was not redirected"
   );
-  assert(!updatedTabs.some((u) => u.tabId === 103), "MDN tab should not be redirected");
+  assert(!updatedTabs.some((update) => update.tabId === 103), "MDN tab should not be redirected");
 });
 
 await test("CREATE_GROUP with 2h timer blocks matching open tabs and schedules group alarm", async () => {
   updatedTabs.length = 0;
-  const res = await dispatch({
+  const response = await dispatch({
     type: "CREATE_GROUP",
     name: "Estudio profundo",
     mode: "timer",
     durationMinutes: 120,
     domains: ["reddit.com", "youtube.com"]
   });
-  assert(res.ok && res.groupId, "CREATE_GROUP failed");
-  studyGroupId = res.groupId;
+  assert(response.ok && response.groupId, "CREATE_GROUP failed");
+  studyGroupId = response.groupId;
 
   assert(alarms.has(`group:${studyGroupId}`), "Missing group timer alarm");
   assert(
-    dynamicRules.some((r) => r.condition.urlFilter === "||reddit.com^"),
+    dynamicRules.some((rule) => rule.condition.urlFilter === "||reddit.com^"),
     "Missing reddit DNR rule"
   );
   assert(
-    updatedTabs.some((u) => u.tabId === 102 && u.url.includes("blocked.html?domain=reddit.com")),
+    updatedTabs.some((update) => update.tabId === 102 && update.url.includes("blocked.html?domain=reddit.com")),
     "Open reddit tab was not redirected on timed group creation"
   );
 });
 
 await test("Anti-impulse rules on active groups: extend works, shorten/delete/remove rejected", async () => {
-  const before = localStore.focusGuardState.groups.find((g) => g.id === studyGroupId).blockedUntil;
+  const beforeUntil = localStore.focusGuardState.groups.find(
+    (group) => group.id === studyGroupId
+  ).blockedUntil;
 
-  const ext = await dispatch({
+  const extendResponse = await dispatch({
     type: "EXTEND_GROUP_TIMER",
     groupId: studyGroupId,
     addMinutes: 30
   });
-  assert(ext.ok, "EXTEND_GROUP_TIMER should succeed");
-  const after = localStore.focusGuardState.groups.find((g) => g.id === studyGroupId).blockedUntil;
-  assert(after > before, "Timer should be extended");
+  assert(extendResponse.ok, "EXTEND_GROUP_TIMER should succeed");
+  const afterUntil = localStore.focusGuardState.groups.find(
+    (group) => group.id === studyGroupId
+  ).blockedUntil;
+  assert(afterUntil > beforeUntil, "Timer should be extended");
 
-  const shorten = await dispatch({
+  const shortenResponse = await dispatch({
     type: "ACTIVATE_GROUP",
     groupId: studyGroupId,
     mode: "timer",
     durationMinutes: 10
   });
-  assert(shorten.ok === false && shorten.code === "GROUP_PROTECTED", "Shortening timer must be blocked");
+  assert(
+    shortenResponse.ok === false && shortenResponse.code === "GROUP_PROTECTED",
+    "Shortening timer must be blocked"
+  );
 
-  const downgradePerm = await dispatch({
+  const downgradeResponse = await dispatch({
     type: "ACTIVATE_GROUP",
     groupId: "general",
     mode: "timer",
     durationMinutes: 60
   });
   assert(
-    downgradePerm.ok === false && downgradePerm.code === "GROUP_PROTECTED",
+    downgradeResponse.ok === false && downgradeResponse.code === "GROUP_PROTECTED",
     "Downgrading permanent group to timer must be blocked"
   );
 
-  const remActive = await dispatch({
+  const removeActiveResponse = await dispatch({
     type: "REMOVE_DOMAIN_INACTIVE",
     groupId: studyGroupId,
     domain: "reddit.com"
   });
-  assert(remActive.ok === false && remActive.code === "GROUP_PROTECTED", "Removing from active group must be blocked");
+  assert(
+    removeActiveResponse.ok === false && removeActiveResponse.code === "GROUP_PROTECTED",
+    "Removing from active group must be blocked"
+  );
 
-  const delActive = await dispatch({
+  const deleteActiveResponse = await dispatch({
     type: "DELETE_GROUP_INACTIVE",
     groupId: studyGroupId
   });
-  assert(delActive.ok === false && delActive.code === "GROUP_PROTECTED", "Deleting active group must be blocked");
+  assert(
+    deleteActiveResponse.ok === false && deleteActiveResponse.code === "GROUP_PROTECTED",
+    "Deleting active group must be blocked"
+  );
 });
 
 await test("Expiring timed group alarm turns group off, unblocks exclusive domains, keeps permanent overlap blocked", async () => {
-  const g = localStore.focusGuardState.groups.find((x) => x.id === studyGroupId);
-  g.blockedUntil = Date.now() - 1000;
+  const studyGroup = localStore.focusGuardState.groups.find((group) => group.id === studyGroupId);
+  studyGroup.blockedUntil = Date.now() - 1000;
   alarmHandler({ name: `group:${studyGroupId}` });
-  await new Promise((r) => setTimeout(r, 80));
+  await new Promise((resolve) => setTimeout(resolve, 80));
 
   const refreshed = await dispatch({ type: "GET_STATE" });
-  const study = refreshed.state.groups.find((x) => x.id === studyGroupId);
-  assert(study.mode === "off" && study.blockedUntil === null, "Expired group should transition to off");
-  assert(!dynamicRules.some((r) => r.condition.urlFilter === "||reddit.com^"), "reddit.com should be unblocked");
-  assert(dynamicRules.some((r) => r.condition.urlFilter === "||youtube.com^"), "youtube.com must remain blocked by permanent group");
+  const updatedStudy = refreshed.state.groups.find((group) => group.id === studyGroupId);
+  assert(updatedStudy.mode === "off" && updatedStudy.blockedUntil === null, "Expired group should transition to off");
+  assert(!dynamicRules.some((rule) => rule.condition.urlFilter === "||reddit.com^"), "reddit.com should be unblocked");
+  assert(
+    dynamicRules.some((rule) => rule.condition.urlFilter === "||youtube.com^"),
+    "youtube.com must remain blocked by permanent group"
+  );
 
-  // Inactive group allows instant domain removal & deletion
-  const remOff = await dispatch({
+  const removeInactiveResponse = await dispatch({
     type: "REMOVE_DOMAIN_INACTIVE",
     groupId: studyGroupId,
     domain: "reddit.com"
   });
-  assert(remOff.ok, "Removing domain from inactive group should succeed");
+  assert(removeInactiveResponse.ok, "Removing domain from inactive group should succeed");
 
-  const delOff = await dispatch({
+  const deleteInactiveResponse = await dispatch({
     type: "DELETE_GROUP_INACTIVE",
     groupId: studyGroupId
   });
-  assert(delOff.ok, "Deleting inactive group should succeed");
+  assert(deleteInactiveResponse.ok, "Deleting inactive group should succeed");
 });
 
 await test("SET_INITIAL_PIN, temporary 5m unlock + expiry re-block, and deactivate_group via challenge", async () => {
-  const r1 = await dispatch({ type: "SET_INITIAL_PIN", pin: "2468" });
-  assert(r1.ok && r1.state.settings.hasPin === true, "Initial PIN should succeed");
+  const pinResponse = await dispatch({ type: "SET_INITIAL_PIN", pin: "2468" });
+  assert(pinResponse.ok && pinResponse.state.settings.hasPin === true, "Initial PIN should succeed");
 
-  // Challenge to unlock youtube.com for 5 min
-  const start = await dispatch({ type: "START_CHALLENGE", action: "unlock", domain: "youtube.com" });
-  assert(start.ok && start.blockingGroups.length === 1, "START_CHALLENGE should list blocking groups");
+  const challengeStart = await dispatch({
+    type: "START_CHALLENGE",
+    action: "unlock",
+    domain: "youtube.com"
+  });
+  assert(
+    challengeStart.ok && challengeStart.blockingGroups.length === 1,
+    "START_CHALLENGE should list blocking groups"
+  );
 
-  const fast = await dispatch({
+  const tooFastResponse = await dispatch({
     type: "COMPLETE_CHALLENGE",
-    challengeId: start.challengeId,
+    challengeId: challengeStart.challengeId,
     pin: "2468",
     durationMinutes: 5
   });
-  assert(fast.ok === false && fast.code === "TOO_FAST", "Too-fast attempt must be rejected");
+  assert(
+    tooFastResponse.ok === false && tooFastResponse.code === "TOO_FAST",
+    "Too-fast attempt must be rejected"
+  );
 
-  sessionStore.fgChallenges[start.challengeId].startedAt = Date.now() - 25_000;
+  sessionStore.fgChallenges[challengeStart.challengeId].startedAt = Date.now() - 25_000;
 
-  const wrongPin = await dispatch({
+  const wrongPinResponse = await dispatch({
     type: "VERIFY_PIN_STEP",
-    challengeId: start.challengeId,
+    challengeId: challengeStart.challengeId,
     pin: "0000"
   });
-  assert(wrongPin.ok === false && wrongPin.code === "INVALID_PIN", "Wrong PIN must be rejected");
+  assert(
+    wrongPinResponse.ok === false && wrongPinResponse.code === "INVALID_PIN",
+    "Wrong PIN must be rejected"
+  );
 
-  const unlocked = await dispatch({
+  const unlockResponse = await dispatch({
     type: "COMPLETE_CHALLENGE",
-    challengeId: start.challengeId,
+    challengeId: challengeStart.challengeId,
     pin: "2468",
     durationMinutes: 5
   });
-  assert(unlocked.ok && dynamicRules.length === 0, "Unlock should temporarily clear DNR rule");
+  assert(unlockResponse.ok && dynamicRules.length === 0, "Unlock should temporarily clear DNR rule");
 
-  // Expire temporary unlock alarm -> tab re-blocked
   openTabs[0].url = "https://www.youtube.com/shorts/xyz";
   updatedTabs.length = 0;
   localStore.focusGuardState.unlocks["youtube.com"] = Date.now() - 1000;
   alarmHandler({ name: "unlock:youtube.com" });
-  await new Promise((r) => setTimeout(r, 80));
+  await new Promise((resolve) => setTimeout(resolve, 80));
   assert(dynamicRules.length === 1, "DNR rule should be restored after unlock expiry");
   assert(
-    updatedTabs.some((u) => u.tabId === 101 && u.url.includes("blocked.html?domain=youtube.com")),
+    updatedTabs.some((update) => update.tabId === 101 && update.url.includes("blocked.html?domain=youtube.com")),
     "Open tab should be re-blocked after unlock expiry"
   );
 
-  // Deactivate permanent General group via challenge
-  const dStart = await dispatch({
+  const deactivateStart = await dispatch({
     type: "START_CHALLENGE",
     action: "deactivate_group",
     groupId: "general"
   });
-  sessionStore.fgChallenges[dStart.challengeId].startedAt = Date.now() - 25_000;
-  const dDone = await dispatch({
+  sessionStore.fgChallenges[deactivateStart.challengeId].startedAt = Date.now() - 25_000;
+  const deactivateDone = await dispatch({
     type: "COMPLETE_CHALLENGE",
-    challengeId: dStart.challengeId,
+    challengeId: deactivateStart.challengeId,
     pin: "2468"
   });
-  assert(dDone.ok, "deactivate_group challenge should succeed");
-  assert(dDone.state.groups[0].mode === "off", "General group should now be off");
+  assert(deactivateDone.ok, "deactivate_group challenge should succeed");
+  assert(deactivateDone.state.groups[0].mode === "off", "General group should now be off");
   assert(dynamicRules.length === 0, "All DNR rules should be cleared when no group is active");
 });
 
-const passed = results.filter((r) => r.ok).length;
-const failed = results.filter((r) => !r.ok).length;
+const passed = results.filter((entry) => entry.ok).length;
+const failed = results.filter((entry) => !entry.ok).length;
 const lines = [
   `FocusGuard Integration Suite: ${passed} passed, ${failed} failed`,
-  ...results.map((r) => (r.ok ? `PASS: ${r.name}` : `FAIL: ${r.name}\n  ${r.error}`))
+  ...results.map((entry) =>
+    entry.ok ? `PASS: ${entry.name}` : `FAIL: ${entry.name}\n  ${entry.error}`
+  )
 ];
 
 document.getElementById("test-output").textContent = lines.join("\n");

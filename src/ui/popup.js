@@ -5,6 +5,7 @@ import {
   isDomainTemporarilyUnlocked,
   isGroupActive
 } from "../lib/rules.js";
+import { formatRemainingTime } from "../lib/time.js";
 
 const statusBadge = document.getElementById("status-badge");
 const waitSummary = document.getElementById("wait-summary");
@@ -41,24 +42,9 @@ let activeTabDomain = null;
 let selectedGroupId = null;
 const expandedGroups = new Set();
 
-function formatRemaining(expiresAt) {
-  const diffSec = Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000));
-  if (diffSec < 60) return `${diffSec}s`;
-  const totalMins = Math.ceil(diffSec / 60);
-  if (totalMins < 60) return `${totalMins} min`;
-  const hours = Math.floor(totalMins / 60);
-  const mins = totalMins % 60;
-  return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
-}
-
-async function sendMessage(payload) {
-  return chrome.runtime.sendMessage(payload);
-}
-
-function openChallengeTab(params) {
-  const qs = new URLSearchParams(params);
-  const url = chrome.runtime.getURL(`src/ui/blocked.html?${qs.toString()}`);
-  chrome.tabs.create({ url });
+function openChallengeTab(queryParams) {
+  const query = new URLSearchParams(queryParams);
+  chrome.tabs.create({ url: chrome.runtime.getURL(`src/ui/blocked.html?${query.toString()}`) });
   window.close();
 }
 
@@ -67,24 +53,24 @@ function renderGroupSelect(state) {
   targetGroupSelect.textContent = "";
 
   if (groups.length === 0) {
-    const opt = document.createElement("option");
-    opt.value = "";
-    opt.textContent = "General";
-    targetGroupSelect.appendChild(opt);
+    const fallbackOption = document.createElement("option");
+    fallbackOption.value = "";
+    fallbackOption.textContent = "General";
+    targetGroupSelect.appendChild(fallbackOption);
     selectedGroupId = null;
     return;
   }
 
-  if (!selectedGroupId || !groups.some((g) => g.id === selectedGroupId)) {
+  if (!selectedGroupId || !groups.some((group) => group.id === selectedGroupId)) {
     selectedGroupId = groups[0].id;
   }
 
-  for (const g of groups) {
-    const opt = document.createElement("option");
-    opt.value = g.id;
-    opt.textContent = g.name;
-    if (g.id === selectedGroupId) opt.selected = true;
-    targetGroupSelect.appendChild(opt);
+  for (const group of groups) {
+    const option = document.createElement("option");
+    option.value = group.id;
+    option.textContent = group.name;
+    if (group.id === selectedGroupId) option.selected = true;
+    targetGroupSelect.appendChild(option);
   }
 }
 
@@ -102,15 +88,14 @@ function renderCurrentTabSection(state) {
   currentDomainEl.textContent = activeTabDomain;
   currentDomainEl.classList.remove("muted");
 
-  const activeDomains = getActiveGroupDomains(state);
-  const isActivelyListed = activeDomains.includes(activeTabDomain);
+  const isListedInActiveGroup = getActiveGroupDomains(state).includes(activeTabDomain);
 
-  if (isActivelyListed && isDomainTemporarilyUnlocked(activeTabDomain, state)) {
+  if (isListedInActiveGroup && isDomainTemporarilyUnlocked(activeTabDomain, state)) {
     relockCurrentBtn.classList.remove("hidden");
     return;
   }
 
-  if (isActivelyListed) {
+  if (isListedInActiveGroup) {
     currentStatusPill.classList.remove("hidden");
     return;
   }
@@ -118,14 +103,14 @@ function renderCurrentTabSection(state) {
   blockCurrentBtn.classList.remove("hidden");
 }
 
-function createChip(label, cls, onClick, title = "") {
-  const btn = document.createElement("button");
-  btn.type = "button";
-  btn.className = `chip-btn ${cls}`.trim();
-  btn.textContent = label;
-  if (title) btn.title = title;
-  btn.addEventListener("click", onClick);
-  return btn;
+function createChip(label, variantClass, onClick, title = "") {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = `chip-btn ${variantClass}`.trim();
+  button.textContent = label;
+  if (title) button.title = title;
+  button.addEventListener("click", onClick);
+  return button;
 }
 
 function renderGroups(state) {
@@ -134,14 +119,13 @@ function renderGroups(state) {
   groupList.textContent = "";
 
   if (groups.length === 0) {
-    const empty = document.createElement("div");
-    empty.className = "empty-state";
-    empty.textContent = "No hay grupos todavía. Crea uno con «+ Nuevo grupo».";
-    groupList.appendChild(empty);
+    const emptyState = document.createElement("div");
+    emptyState.className = "empty-state";
+    emptyState.textContent = "No hay grupos todavía. Crea uno con «+ Nuevo grupo».";
+    groupList.appendChild(emptyState);
     return;
   }
 
-  // Expand the first group automatically on initial load if none toggled yet
   if (expandedGroups.size === 0 && groups.length <= 2) {
     expandedGroups.add(groups[0].id);
   }
@@ -161,7 +145,6 @@ function renderGroups(state) {
           : ""
     }`;
 
-    // Header row: toggle + status badge
     const header = document.createElement("div");
     header.className = "row-between";
 
@@ -174,10 +157,10 @@ function renderGroups(state) {
       renderGroups(currentState);
     });
 
-    const chev = document.createElement("span");
-    chev.className = `group-chevron${isExpanded ? " open" : ""}`;
-    chev.textContent = "▶";
-    toggle.appendChild(chev);
+    const chevron = document.createElement("span");
+    chevron.className = `group-chevron${isExpanded ? " open" : ""}`;
+    chevron.textContent = "▶";
+    toggle.appendChild(chevron);
 
     const nameSpan = document.createElement("span");
     nameSpan.textContent = group.name;
@@ -198,7 +181,7 @@ function renderGroups(state) {
       status.textContent = "Permanente";
     } else if (active && group.blockedUntil) {
       status.className = "badge badge-cyan";
-      status.textContent = `⏱ ${formatRemaining(group.blockedUntil)}`;
+      status.textContent = `⏱ ${formatRemainingTime(group.blockedUntil, now)}`;
     } else {
       status.className = "badge badge-muted";
       status.textContent = "Inactivo";
@@ -208,25 +191,24 @@ function renderGroups(state) {
     header.appendChild(status);
     card.appendChild(header);
 
-    // Quick timer/mode controls row
     const controls = document.createElement("div");
     controls.className = "chip-bar";
 
     if (!active) {
-      for (const mins of [30, 60, 120]) {
-        const label = mins < 60 ? `${mins}m` : `${mins / 60}h`;
+      for (const presetMinutes of [30, 60, 120]) {
+        const label = presetMinutes < 60 ? `${presetMinutes}m` : `${presetMinutes / 60}h`;
         controls.appendChild(
           createChip(
             label,
             "chip-btn-cyan",
             async () => {
-              const res = await sendMessage({
+              const response = await chrome.runtime.sendMessage({
                 type: "ACTIVATE_GROUP",
                 groupId: group.id,
                 mode: "timer",
-                durationMinutes: mins
+                durationMinutes: presetMinutes
               });
-              if (res?.ok) render(res.state);
+              if (response?.ok) render(response.state);
             },
             `Activar bloqueo durante ${label}`
           )
@@ -238,12 +220,12 @@ function renderGroups(state) {
           "Permanente",
           "chip-btn-primary",
           async () => {
-            const res = await sendMessage({
+            const response = await chrome.runtime.sendMessage({
               type: "ACTIVATE_GROUP",
               groupId: group.id,
               mode: "permanent"
             });
-            if (res?.ok) render(res.state);
+            if (response?.ok) render(response.state);
           },
           "Activar bloqueo permanente"
         )
@@ -254,11 +236,11 @@ function renderGroups(state) {
           "Borrar",
           "",
           async () => {
-            const res = await sendMessage({
+            const response = await chrome.runtime.sendMessage({
               type: "DELETE_GROUP_INACTIVE",
               groupId: group.id
             });
-            if (res?.ok) render(res.state);
+            if (response?.ok) render(response.state);
           },
           "Eliminar este grupo inactivo"
         )
@@ -269,12 +251,12 @@ function renderGroups(state) {
           "+30m",
           "chip-btn-cyan",
           async () => {
-            const res = await sendMessage({
+            const response = await chrome.runtime.sendMessage({
               type: "EXTEND_GROUP_TIMER",
               groupId: group.id,
               addMinutes: 30
             });
-            if (res?.ok) render(res.state);
+            if (response?.ok) render(response.state);
           },
           "Añadir 30 minutos al temporizador"
         )
@@ -285,12 +267,12 @@ function renderGroups(state) {
           "Hacer perm.",
           "chip-btn-primary",
           async () => {
-            const res = await sendMessage({
+            const response = await chrome.runtime.sendMessage({
               type: "ACTIVATE_GROUP",
               groupId: group.id,
               mode: "permanent"
             });
-            if (res?.ok) render(res.state);
+            if (response?.ok) render(response.state);
           },
           "Convertir en bloqueo permanente"
         )
@@ -317,45 +299,44 @@ function renderGroups(state) {
 
     card.appendChild(controls);
 
-    // Collapsible domains inside group
     if (isExpanded) {
-      const domWrap = document.createElement("div");
-      domWrap.className = "stack-xs";
+      const domainContainer = document.createElement("div");
+      domainContainer.className = "stack-xs";
 
       if (group.domains.length === 0) {
-        const emptyDom = document.createElement("div");
-        emptyDom.className = "text-xs dim";
-        emptyDom.style.padding = "4px 2px";
-        emptyDom.textContent = "Sin páginas en este grupo todavía.";
-        domWrap.appendChild(emptyDom);
+        const emptyHint = document.createElement("div");
+        emptyHint.className = "text-xs dim";
+        emptyHint.style.padding = "4px 2px";
+        emptyHint.textContent = "Sin páginas en este grupo todavía.";
+        domainContainer.appendChild(emptyHint);
       } else {
         for (const domain of group.domains) {
           const row = document.createElement("div");
           row.className = "group-domain-row";
 
-          const left = document.createElement("div");
-          left.className = "stack-xs";
-          left.style.gap = "2px";
-          left.style.minWidth = "0";
+          const domainInfo = document.createElement("div");
+          domainInfo.className = "stack-xs";
+          domainInfo.style.gap = "2px";
+          domainInfo.style.minWidth = "0";
 
-          const nameEl = document.createElement("span");
-          nameEl.className = "domain-name";
-          nameEl.style.fontSize = "12.5px";
-          nameEl.textContent = domain;
-          left.appendChild(nameEl);
+          const domainLabel = document.createElement("span");
+          domainLabel.className = "domain-name";
+          domainLabel.style.fontSize = "12.5px";
+          domainLabel.textContent = domain;
+          domainInfo.appendChild(domainLabel);
 
           const unlocked = active && isDomainTemporarilyUnlocked(domain, state, now);
           if (unlocked) {
-            const badge = document.createElement("span");
-            badge.className = "badge badge-emerald";
-            badge.style.width = "fit-content";
-            badge.textContent = `Temporal · ${formatRemaining(state.unlocks[domain])}`;
-            left.appendChild(badge);
+            const unlockBadge = document.createElement("span");
+            unlockBadge.className = "badge badge-emerald";
+            unlockBadge.style.width = "fit-content";
+            unlockBadge.textContent = `Temporal · ${formatRemainingTime(state.unlocks[domain], now)}`;
+            domainInfo.appendChild(unlockBadge);
           }
 
-          const actions = document.createElement("div");
-          actions.className = "row";
-          actions.style.gap = "4px";
+          const rowActions = document.createElement("div");
+          rowActions.className = "row";
+          rowActions.style.gap = "4px";
 
           if (unlocked) {
             const relockBtn = document.createElement("button");
@@ -363,10 +344,10 @@ function renderGroups(state) {
             relockBtn.className = "btn btn-emerald btn-sm";
             relockBtn.textContent = "Re-bloquear";
             relockBtn.addEventListener("click", async () => {
-              const res = await sendMessage({ type: "RELOCK_DOMAIN", domain });
-              if (res?.ok) render(res.state);
+              const response = await chrome.runtime.sendMessage({ type: "RELOCK_DOMAIN", domain });
+              if (response?.ok) render(response.state);
             });
-            actions.appendChild(relockBtn);
+            rowActions.appendChild(relockBtn);
           }
 
           const removeBtn = document.createElement("button");
@@ -380,23 +361,23 @@ function renderGroups(state) {
             if (active) {
               openChallengeTab({ action: "remove", domain, groupId: group.id });
             } else {
-              const res = await sendMessage({
+              const response = await chrome.runtime.sendMessage({
                 type: "REMOVE_DOMAIN_INACTIVE",
                 domain,
                 groupId: group.id
               });
-              if (res?.ok) render(res.state);
+              if (response?.ok) render(response.state);
             }
           });
-          actions.appendChild(removeBtn);
+          rowActions.appendChild(removeBtn);
 
-          row.appendChild(left);
-          row.appendChild(actions);
-          domWrap.appendChild(row);
+          row.appendChild(domainInfo);
+          row.appendChild(rowActions);
+          domainContainer.appendChild(row);
         }
       }
 
-      card.appendChild(domWrap);
+      card.appendChild(domainContainer);
     }
 
     groupList.appendChild(card);
@@ -406,7 +387,7 @@ function renderGroups(state) {
 function render(state) {
   currentState = state;
   const paused = isBlockerPaused(state);
-  const activeGroupCount = (state.groups || []).filter((g) => isGroupActive(g)).length;
+  const activeGroupCount = (state.groups || []).filter((group) => isGroupActive(group)).length;
 
   waitSummary.textContent = state.settings.hasPin
     ? `Espera: ${state.settings.waitSeconds}s · PIN activo`
@@ -415,7 +396,7 @@ function render(state) {
   if (paused) {
     statusBadge.textContent = "En pausa";
     statusBadge.className = "badge badge-amber";
-    pausedText.textContent = `Bloqueo pausado (${formatRemaining(state.pausedUntil)})`;
+    pausedText.textContent = `Bloqueo pausado (${formatRemainingTime(state.pausedUntil)})`;
     pausedBanner.classList.remove("hidden");
     pauseBtn.classList.add("hidden");
   } else if (activeGroupCount > 0) {
@@ -440,17 +421,13 @@ function render(state) {
 
 async function init() {
   try {
-    const [tabs, res] = await Promise.all([
+    const [tabs, response] = await Promise.all([
       chrome.tabs.query({ active: true, currentWindow: true }),
-      sendMessage({ type: "GET_STATE" })
+      chrome.runtime.sendMessage({ type: "GET_STATE" })
     ]);
 
-    const activeUrl = tabs?.[0]?.url || "";
-    activeTabDomain = normalizeDomain(activeUrl);
-
-    if (res?.ok) {
-      render(res.state);
-    }
+    activeTabDomain = normalizeDomain(tabs?.[0]?.url || "");
+    if (response?.ok) render(response.state);
   } catch (err) {
     addError.textContent = err?.message || "No se pudo cargar el estado.";
   }
@@ -460,44 +437,47 @@ targetGroupSelect.addEventListener("change", () => {
   selectedGroupId = targetGroupSelect.value || null;
 });
 
-addForm.addEventListener("submit", async (e) => {
-  e.preventDefault();
+addForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
   addError.textContent = "";
-  const raw = domainInput.value.trim();
-  if (!raw) return;
+  const domainText = domainInput.value.trim();
+  if (!domainText) return;
 
-  const res = await sendMessage({
+  const response = await chrome.runtime.sendMessage({
     type: "ADD_DOMAIN",
-    domain: raw,
+    domain: domainText,
     groupId: selectedGroupId
   });
-  if (!res?.ok) {
-    addError.textContent = res?.error || "No se pudo añadir el dominio.";
+  if (!response?.ok) {
+    addError.textContent = response?.error || "No se pudo añadir el dominio.";
     return;
   }
 
   domainInput.value = "";
-  if (res.groupId) expandedGroups.add(res.groupId);
-  render(res.state);
+  if (response.groupId) expandedGroups.add(response.groupId);
+  render(response.state);
 });
 
 blockCurrentBtn.addEventListener("click", async () => {
   if (!activeTabDomain) return;
-  const res = await sendMessage({
+  const response = await chrome.runtime.sendMessage({
     type: "ADD_DOMAIN",
     domain: activeTabDomain,
     groupId: selectedGroupId
   });
-  if (res?.ok) {
-    if (res.groupId) expandedGroups.add(res.groupId);
-    render(res.state);
+  if (response?.ok) {
+    if (response.groupId) expandedGroups.add(response.groupId);
+    render(response.state);
   }
 });
 
 relockCurrentBtn.addEventListener("click", async () => {
   if (!activeTabDomain) return;
-  const res = await sendMessage({ type: "RELOCK_DOMAIN", domain: activeTabDomain });
-  if (res?.ok) render(res.state);
+  const response = await chrome.runtime.sendMessage({
+    type: "RELOCK_DOMAIN",
+    domain: activeTabDomain
+  });
+  if (response?.ok) render(response.state);
 });
 
 toggleNewGroupBtn.addEventListener("click", () => {
@@ -514,8 +494,8 @@ cancelNewGroupBtn.addEventListener("click", () => {
   newGroupError.textContent = "";
 });
 
-newGroupForm.addEventListener("submit", async (e) => {
-  e.preventDefault();
+newGroupForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
   newGroupError.textContent = "";
   const name = newGroupName.value.trim();
   if (!name) {
@@ -523,35 +503,35 @@ newGroupForm.addEventListener("submit", async (e) => {
     return;
   }
 
-  const rawMode = newGroupMode.value;
-  let mode = rawMode;
+  const selectedMode = newGroupMode.value;
+  let mode = selectedMode;
   let durationMinutes;
-  if (rawMode.startsWith("timer:")) {
+  if (selectedMode.startsWith("timer:")) {
     mode = "timer";
-    durationMinutes = Number.parseInt(rawMode.split(":")[1], 10);
+    durationMinutes = Number.parseInt(selectedMode.split(":")[1], 10);
   }
 
-  const res = await sendMessage({
+  const response = await chrome.runtime.sendMessage({
     type: "CREATE_GROUP",
     name,
     mode,
     durationMinutes
   });
-  if (!res?.ok) {
-    newGroupError.textContent = res?.error || "No se pudo crear el grupo.";
+  if (!response?.ok) {
+    newGroupError.textContent = response?.error || "No se pudo crear el grupo.";
     return;
   }
 
   newGroupName.value = "";
   newGroupForm.classList.add("hidden");
-  selectedGroupId = res.groupId;
-  expandedGroups.add(res.groupId);
-  render(res.state);
+  selectedGroupId = response.groupId;
+  expandedGroups.add(response.groupId);
+  render(response.state);
 });
 
 resumeBtn.addEventListener("click", async () => {
-  const res = await sendMessage({ type: "RESUME_BLOCKER" });
-  if (res?.ok) render(res.state);
+  const response = await chrome.runtime.sendMessage({ type: "RESUME_BLOCKER" });
+  if (response?.ok) render(response.state);
 });
 
 pauseBtn.addEventListener("click", () => {

@@ -6,16 +6,16 @@ import {
 } from "../lib/challenge.js";
 import { normalizeDomain } from "../lib/domain.js";
 import { getActiveGroupsForDomain, isGroupActive } from "../lib/rules.js";
+import { formatRemainingTime } from "../lib/time.js";
 
 const RING_CIRCUMFERENCE = 2 * Math.PI * 68;
 
-const params = new URLSearchParams(window.location.search);
-const action = params.get("action") || "unlock";
-const domain = normalizeDomain(params.get("domain") || "");
-const groupId = params.get("groupId") || null;
-let targetUrl = params.get("target") || null;
+const queryParams = new URLSearchParams(window.location.search);
+const action = queryParams.get("action") || "unlock";
+const domain = normalizeDomain(queryParams.get("domain") || "");
+const groupId = queryParams.get("groupId") || null;
+let targetUrl = queryParams.get("target") || null;
 
-// Elements
 const actionBadge = document.getElementById("action-badge");
 const pageTitle = document.getElementById("page-title");
 const pageSubtitle = document.getElementById("page-subtitle");
@@ -23,9 +23,11 @@ const targetDomainRow = document.getElementById("target-domain-row");
 const targetDomainPill = document.getElementById("target-domain-pill");
 const groupContextRow = document.getElementById("group-context-row");
 
-const stepPill1 = document.getElementById("step-pill-1");
-const stepPill2 = document.getElementById("step-pill-2");
-const stepPill3 = document.getElementById("step-pill-3");
+const stepPills = [
+  document.getElementById("step-pill-1"),
+  document.getElementById("step-pill-2"),
+  document.getElementById("step-pill-3")
+];
 const step2Label = document.getElementById("step-2-label");
 const step3Label = document.getElementById("step-3-label");
 
@@ -76,60 +78,42 @@ let activeElapsedMs = 0;
 let lastTickAt = 0;
 let challengeStarted = false;
 
-function formatRemaining(expiresAt) {
-  const diffSec = Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000));
-  if (diffSec < 60) return `${diffSec}s`;
-  const totalMins = Math.ceil(diffSec / 60);
-  if (totalMins < 60) return `${totalMins} min`;
-  const hours = Math.floor(totalMins / 60);
-  const mins = totalMins % 60;
-  return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
-}
-
-function showError(msg) {
-  if (!msg) {
+function showError(message) {
+  if (!message) {
     globalError.classList.add("hidden");
     globalError.textContent = "";
     return;
   }
-  globalError.textContent = msg;
+  globalError.textContent = message;
   globalError.classList.remove("hidden");
 }
 
 function closeCurrentTab() {
+  // Chrome restricts window.close() on user-opened tabs, so use tabs.remove when available.
   if (chrome?.tabs?.getCurrent) {
     chrome.tabs.getCurrent((tab) => {
-      if (tab?.id) {
-        chrome.tabs.remove(tab.id);
-      } else {
-        window.close();
-      }
+      if (tab?.id) chrome.tabs.remove(tab.id);
+      else window.close();
     });
   } else {
     window.close();
   }
 }
 
-function isTabActive() {
-  return document.visibilityState === "visible" && document.hasFocus();
-}
-
-function setRing(fractionRemaining, state = "running") {
+function setRing(fractionRemaining, ringState = "running") {
   const clamped = Math.max(0, Math.min(1, fractionRemaining));
-  const offset = RING_CIRCUMFERENCE * (1 - clamped);
   ringProgress.style.strokeDasharray = String(RING_CIRCUMFERENCE);
-  ringProgress.style.strokeDashoffset = String(offset);
-  ringProgress.classList.toggle("paused", state === "paused");
-  ringProgress.classList.toggle("complete", state === "complete");
+  ringProgress.style.strokeDashoffset = String(RING_CIRCUMFERENCE * (1 - clamped));
+  ringProgress.classList.toggle("paused", ringState === "paused");
+  ringProgress.classList.toggle("complete", ringState === "complete");
 }
 
-function updateStepper(currentStep) {
-  const pills = [stepPill1, stepPill2, stepPill3];
-  pills.forEach((pill, index) => {
-    const stepNum = index + 1;
+function updateStepper(activeStep) {
+  stepPills.forEach((pill, index) => {
+    const stepNumber = index + 1;
     pill.classList.remove("active", "done");
-    if (stepNum < currentStep) pill.classList.add("done");
-    else if (stepNum === currentStep) pill.classList.add("active");
+    if (stepNumber < activeStep) pill.classList.add("done");
+    else if (stepNumber === activeStep) pill.classList.add("active");
   });
 }
 
@@ -140,17 +124,17 @@ function renderGroupBadges(groups) {
     return;
   }
   const now = Date.now();
-  for (const g of groups) {
+  for (const group of groups) {
     const badge = document.createElement("span");
-    if (g.mode === "timer" && g.blockedUntil && g.blockedUntil > now) {
+    if (group.mode === "timer" && group.blockedUntil && group.blockedUntil > now) {
       badge.className = "badge badge-cyan";
-      badge.textContent = `Grupo «${g.name}» · ⏱ ${formatRemaining(g.blockedUntil)}`;
-    } else if (g.mode === "permanent") {
+      badge.textContent = `Grupo «${group.name}» · ⏱ ${formatRemainingTime(group.blockedUntil, now)}`;
+    } else if (group.mode === "permanent") {
       badge.className = "badge badge-indigo";
-      badge.textContent = `Grupo «${g.name}» · Permanente`;
+      badge.textContent = `Grupo «${group.name}» · Permanente`;
     } else {
       badge.className = "badge badge-muted";
-      badge.textContent = `Grupo «${g.name}»`;
+      badge.textContent = `Grupo «${group.name}»`;
     }
     groupContextRow.appendChild(badge);
   }
@@ -192,7 +176,7 @@ function configureCopy() {
       pageTitle.textContent = `¿Desactivar el grupo ${groupLabel}?`;
       pageSubtitle.textContent =
         targetGroup?.mode === "timer" && targetGroup?.blockedUntil
-          ? `Aún quedan ${formatRemaining(targetGroup.blockedUntil)} en el temporizador de este grupo. Supera los filtros si quieres detenerlo antes.`
+          ? `Aún quedan ${formatRemainingTime(targetGroup.blockedUntil)} en el temporizador de este grupo. Supera los filtros si quieres detenerlo antes.`
           : "Este grupo está bloqueado de forma permanente. Supera los filtros para desactivarlo.";
       startChallengeBtn.textContent = "Iniciar verificación para desactivar";
       step3Label.textContent = "Desactivar";
@@ -282,44 +266,36 @@ function configureCopy() {
   }
 }
 
-function renderDurationPicker(options) {
+function renderDurationPicker(durationOptions) {
   durationSection.classList.remove("hidden");
   durationGrid.textContent = "";
 
-  for (const mins of options) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = `duration-option${mins === selectedDuration ? " selected" : ""}`;
-    btn.dataset.minutes = String(mins);
+  for (const minutes of durationOptions) {
+    const optionBtn = document.createElement("button");
+    optionBtn.type = "button";
+    optionBtn.className = `duration-option${minutes === selectedDuration ? " selected" : ""}`;
+    optionBtn.dataset.minutes = String(minutes);
 
-    const val = document.createElement("span");
-    val.className = "duration-value";
-    val.textContent = String(mins);
+    const valueSpan = document.createElement("span");
+    valueSpan.className = "duration-value";
+    valueSpan.textContent = String(minutes);
 
-    const unit = document.createElement("span");
-    unit.className = "duration-unit";
-    unit.textContent = "minutos";
+    const unitSpan = document.createElement("span");
+    unitSpan.className = "duration-unit";
+    unitSpan.textContent = "minutos";
 
-    btn.appendChild(val);
-    btn.appendChild(unit);
+    optionBtn.appendChild(valueSpan);
+    optionBtn.appendChild(unitSpan);
 
-    btn.addEventListener("click", () => {
-      selectedDuration = mins;
-      for (const el of durationGrid.querySelectorAll(".duration-option")) {
-        el.classList.toggle("selected", Number(el.dataset.minutes) === mins);
+    optionBtn.addEventListener("click", () => {
+      selectedDuration = minutes;
+      for (const candidate of durationGrid.querySelectorAll(".duration-option")) {
+        candidate.classList.toggle("selected", Number(candidate.dataset.minutes) === minutes);
       }
     });
 
-    durationGrid.appendChild(btn);
+    durationGrid.appendChild(optionBtn);
   }
-}
-
-function enterStep2() {
-  panelStep1.classList.add("hidden");
-  panelStep2.classList.remove("hidden");
-  secondaryFooter.classList.remove("hidden");
-  updateStepper(2);
-  pinInput.focus();
 }
 
 function enterStep3() {
@@ -329,13 +305,9 @@ function enterStep3() {
   secondaryFooter.classList.remove("hidden");
   updateStepper(3);
 
-  if (!hasPin && action !== "reset_pin") {
-    noPinWarning.classList.remove("hidden");
-    step3PassedBanner.classList.add("hidden");
-  } else {
-    noPinWarning.classList.add("hidden");
-    step3PassedBanner.classList.remove("hidden");
-  }
+  const missingPin = !hasPin && action !== "reset_pin";
+  noPinWarning.classList.toggle("hidden", !missingPin);
+  step3PassedBanner.classList.toggle("hidden", missingPin);
 
   if (action === "unlock") {
     renderDurationPicker(ALLOWED_UNLOCK_DURATIONS);
@@ -344,30 +316,17 @@ function enterStep3() {
   }
 }
 
-function finishCountdown() {
-  clearInterval(countdownInterval);
-  countdownInterval = null;
-  setRing(0, "complete");
-  countdownSeconds.textContent = "0";
-  countdownCaption.textContent = "completado";
-  pauseNotice.classList.add("hidden");
-
-  if (hasPin && action !== "reset_pin") {
-    enterStep2();
-  } else {
-    enterStep3();
-  }
-}
-
 function tickCountdown() {
   const now = performance.now();
-  const delta = Math.min(250, Math.max(0, now - lastTickAt));
+  // Cap per-tick delta so background tab throttling cannot credit idle wall time.
+  const deltaMs = Math.min(250, Math.max(0, now - lastTickAt));
   lastTickAt = now;
 
   const totalMs = requiredWaitSeconds * 1000;
+  const tabIsFocused = document.visibilityState === "visible" && document.hasFocus();
 
-  if (isTabActive()) {
-    activeElapsedMs = Math.min(totalMs, activeElapsedMs + delta);
+  if (tabIsFocused) {
+    activeElapsedMs = Math.min(totalMs, activeElapsedMs + deltaMs);
     pauseNotice.classList.add("hidden");
     const remainingMs = Math.max(0, totalMs - activeElapsedMs);
     countdownSeconds.textContent = String(Math.ceil(remainingMs / 1000));
@@ -375,7 +334,22 @@ function tickCountdown() {
     setRing(remainingMs / totalMs, "running");
 
     if (activeElapsedMs >= totalMs) {
-      finishCountdown();
+      clearInterval(countdownInterval);
+      countdownInterval = null;
+      setRing(0, "complete");
+      countdownSeconds.textContent = "0";
+      countdownCaption.textContent = "completado";
+      pauseNotice.classList.add("hidden");
+
+      if (hasPin && action !== "reset_pin") {
+        panelStep1.classList.add("hidden");
+        panelStep2.classList.remove("hidden");
+        secondaryFooter.classList.remove("hidden");
+        updateStepper(2);
+        pinInput.focus();
+      } else {
+        enterStep3();
+      }
     }
   } else {
     pauseNotice.classList.remove("hidden");
@@ -391,25 +365,25 @@ async function startChallenge() {
   startChallengeBtn.disabled = true;
   startChallengeBtn.textContent = "Iniciando…";
 
-  const res = await chrome.runtime.sendMessage({
+  const response = await chrome.runtime.sendMessage({
     type: "START_CHALLENGE",
     action,
     domain,
     groupId
   });
 
-  if (!res?.ok) {
+  if (!response?.ok) {
     startChallengeBtn.disabled = false;
     startChallengeBtn.textContent = "Reintentar";
-    showError(res?.error || "No se pudo iniciar la verificación.");
+    showError(response?.error || "No se pudo iniciar la verificación.");
     return;
   }
 
-  challengeId = res.challengeId;
-  requiredWaitSeconds = res.requiredWaitSeconds;
-  hasPin = Boolean(res.hasPin);
-  if (!targetUrl && res.targetUrl) {
-    targetUrl = res.targetUrl;
+  challengeId = response.challengeId;
+  requiredWaitSeconds = response.requiredWaitSeconds;
+  hasPin = Boolean(response.hasPin);
+  if (!targetUrl && response.targetUrl) {
+    targetUrl = response.targetUrl;
   }
 
   challengeStarted = true;
@@ -425,34 +399,13 @@ async function startChallenge() {
   countdownInterval = setInterval(tickCountdown, 100);
 }
 
-function triggerPinCooldown(seconds = 2) {
-  let left = seconds;
-  pinInput.disabled = true;
-  verifyPinBtn.disabled = true;
-  verifyPinBtn.textContent = `Espera ${left}s…`;
-
-  const timer = setInterval(() => {
-    left -= 1;
-    if (left <= 0) {
-      clearInterval(timer);
-      pinInput.disabled = false;
-      verifyPinBtn.disabled = false;
-      verifyPinBtn.textContent = "Verificar PIN";
-      pinInput.value = "";
-      pinInput.focus();
-    } else {
-      verifyPinBtn.textContent = `Espera ${left}s…`;
-    }
-  }, 1000);
-}
-
-pinForm.addEventListener("submit", async (e) => {
-  e.preventDefault();
+pinForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
   pinError.textContent = "";
   showError("");
 
-  const candidate = pinInput.value.trim();
-  if (!candidate) {
+  const candidatePin = pinInput.value.trim();
+  if (!candidatePin) {
     pinError.textContent = "Introduce tu PIN personal.";
     return;
   }
@@ -460,41 +413,58 @@ pinForm.addEventListener("submit", async (e) => {
   verifyPinBtn.disabled = true;
   verifyPinBtn.textContent = "Verificando…";
 
-  const res = await chrome.runtime.sendMessage({
+  const response = await chrome.runtime.sendMessage({
     type: "VERIFY_PIN_STEP",
     challengeId,
-    pin: candidate
+    pin: candidatePin
   });
 
-  if (!res?.ok) {
-    pinError.textContent = res?.error || "PIN incorrecto.";
-    if (res?.code === "INVALID_PIN") {
-      triggerPinCooldown(2);
+  if (!response?.ok) {
+    pinError.textContent = response?.error || "PIN incorrecto.";
+    if (response?.code === "INVALID_PIN") {
+      let cooldownSeconds = 2;
+      pinInput.disabled = true;
+      verifyPinBtn.disabled = true;
+      verifyPinBtn.textContent = `Espera ${cooldownSeconds}s…`;
+
+      const cooldownTimer = setInterval(() => {
+        cooldownSeconds -= 1;
+        if (cooldownSeconds <= 0) {
+          clearInterval(cooldownTimer);
+          pinInput.disabled = false;
+          verifyPinBtn.disabled = false;
+          verifyPinBtn.textContent = "Verificar PIN";
+          pinInput.value = "";
+          pinInput.focus();
+        } else {
+          verifyPinBtn.textContent = `Espera ${cooldownSeconds}s…`;
+        }
+      }, 1000);
     } else {
       verifyPinBtn.disabled = false;
       verifyPinBtn.textContent = "Verificar PIN";
-      showError(res?.error);
+      showError(response?.error);
     }
     return;
   }
 
-  verifiedPin = candidate;
+  verifiedPin = candidatePin;
   enterStep3();
 });
 
 togglePinVisibility.addEventListener("click", () => {
-  const showing = pinInput.type === "text";
-  pinInput.type = showing ? "password" : "text";
-  togglePinVisibility.textContent = showing ? "Mostrar" : "Ocultar";
+  const isVisible = pinInput.type === "text";
+  pinInput.type = isVisible ? "password" : "text";
+  togglePinVisibility.textContent = isVisible ? "Mostrar" : "Ocultar";
 });
 
 completeBtn.addEventListener("click", async () => {
   showError("");
   completeBtn.disabled = true;
-  const previousText = completeBtn.textContent;
+  const previousLabel = completeBtn.textContent;
   completeBtn.textContent = "Aplicando…";
 
-  const res = await chrome.runtime.sendMessage({
+  const response = await chrome.runtime.sendMessage({
     type: "COMPLETE_CHALLENGE",
     challengeId,
     pin: verifiedPin,
@@ -502,15 +472,15 @@ completeBtn.addEventListener("click", async () => {
     targetUrl
   });
 
-  if (!res?.ok) {
+  if (!response?.ok) {
     completeBtn.disabled = false;
-    completeBtn.textContent = previousText;
-    showError(res?.error || "No se pudo completar la acción.");
+    completeBtn.textContent = previousLabel;
+    showError(response?.error || "No se pudo completar la acción.");
     return;
   }
 
-  if (res.redirectUrl) {
-    window.location.replace(res.redirectUrl);
+  if (response.redirectUrl) {
+    window.location.replace(response.redirectUrl);
     return;
   }
 
@@ -519,15 +489,15 @@ completeBtn.addEventListener("click", async () => {
   panelDone.classList.remove("hidden");
   updateStepper(4);
 
-  const gName = targetGroup ? `«${targetGroup.name}»` : "el grupo";
+  const groupLabel = targetGroup ? `«${targetGroup.name}»` : "el grupo";
   if (action === "remove") {
     doneMessage.textContent = targetGroup
-      ? `Se ha eliminado ${domain} del grupo ${gName}.`
+      ? `Se ha eliminado ${domain} del grupo ${groupLabel}.`
       : `Se ha eliminado ${domain} de tu lista de bloqueo.`;
   } else if (action === "deactivate_group") {
-    doneMessage.textContent = `El grupo ${gName} se ha desactivado.`;
+    doneMessage.textContent = `El grupo ${groupLabel} se ha desactivado.`;
   } else if (action === "delete_group") {
-    doneMessage.textContent = `El grupo ${gName} se ha eliminado.`;
+    doneMessage.textContent = `El grupo ${groupLabel} se ha eliminado.`;
   } else if (action === "pause") {
     doneMessage.textContent = `FocusGuard está en pausa durante ${selectedDuration} minutos.`;
   }
@@ -555,26 +525,26 @@ async function init() {
   setRing(1, "running");
 
   try {
-    const res = await chrome.runtime.sendMessage({ type: "GET_STATE" });
-    if (res?.ok) {
-      hasPin = Boolean(res.state.settings.hasPin);
+    const response = await chrome.runtime.sendMessage({ type: "GET_STATE" });
+    if (response?.ok) {
+      hasPin = Boolean(response.state.settings.hasPin);
       requiredWaitSeconds =
         action === "reset_pin"
           ? PIN_RESET_WAIT_SECONDS
-          : res.state.settings.waitSeconds;
+          : response.state.settings.waitSeconds;
       countdownSeconds.textContent = String(requiredWaitSeconds);
       if (!hasPin && action !== "reset_pin") {
         step2Label.textContent = "Sin PIN";
       }
 
       if (groupId) {
-        targetGroup = (res.state.groups || []).find((g) => g.id === groupId) || null;
+        targetGroup =
+          (response.state.groups || []).find((group) => group.id === groupId) || null;
         if (targetGroup && isGroupActive(targetGroup)) {
           renderGroupBadges([targetGroup]);
         }
       } else if (action === "unlock" && domain) {
-        const blockingGroups = getActiveGroupsForDomain(domain, res.state);
-        renderGroupBadges(blockingGroups);
+        renderGroupBadges(getActiveGroupsForDomain(domain, response.state));
       }
     }
   } catch (err) {

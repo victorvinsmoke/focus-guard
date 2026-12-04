@@ -1,4 +1,4 @@
-import { clampWaitSeconds, DEFAULT_WAIT_SECONDS } from "./challenge.js";
+import { clampWaitSeconds } from "./challenge.js";
 import { normalizeDomain } from "./domain.js";
 
 const STATE_KEY = "focusGuardState";
@@ -9,99 +9,65 @@ const SETTINGS_SESSION_KEY = "fgSettingsSessionUntil";
 export const DEFAULT_GROUP_ID = "general";
 export const MAX_GROUP_NAME_LENGTH = 40;
 
-export const DEFAULT_STATE = Object.freeze({
-  groups: [
-    {
-      id: DEFAULT_GROUP_ID,
-      name: "General",
-      domains: [],
-      mode: "permanent",
-      blockedUntil: null
-    }
-  ],
-  unlocks: {},
-  pausedUntil: null,
-  settings: {
-    waitSeconds: DEFAULT_WAIT_SECONDS,
-    pinHash: null,
-    pinSalt: null
-  }
-});
-
-function sanitizeDomainList(list) {
-  const seen = new Set();
-  const clean = [];
-  if (Array.isArray(list)) {
-    for (const item of list) {
-      const normalized = normalizeDomain(item);
-      if (normalized && !seen.has(normalized)) {
-        seen.add(normalized);
-        clean.push(normalized);
-      }
+function sanitizeDomainList(rawDomains) {
+  const uniqueDomains = new Set();
+  if (Array.isArray(rawDomains)) {
+    for (const rawDomain of rawDomains) {
+      const normalized = normalizeDomain(rawDomain);
+      if (normalized) uniqueDomains.add(normalized);
     }
   }
-  clean.sort();
-  return clean;
+  return Array.from(uniqueDomains).sort();
 }
 
-export function sanitizeGroupName(name, fallback = "Grupo") {
-  if (typeof name !== "string") return fallback;
-  const trimmed = name.trim().slice(0, MAX_GROUP_NAME_LENGTH);
+export function sanitizeGroupName(rawName, fallback = "Grupo") {
+  if (typeof rawName !== "string") return fallback;
+  const trimmed = rawName.trim().slice(0, MAX_GROUP_NAME_LENGTH);
   return trimmed || fallback;
 }
 
-function sanitizeGroup(raw, now, fallbackId) {
-  const obj = raw && typeof raw === "object" ? raw : {};
+function sanitizeGroup(rawGroup, now, fallbackId) {
+  const groupSource = rawGroup && typeof rawGroup === "object" ? rawGroup : {};
   const id =
-    typeof obj.id === "string" && obj.id.trim().length > 0
-      ? obj.id.trim()
+    typeof groupSource.id === "string" && groupSource.id.trim().length > 0
+      ? groupSource.id.trim()
       : fallbackId;
-  const name = sanitizeGroupName(obj.name, "Grupo");
-  const domains = sanitizeDomainList(obj.domains);
+  const name = sanitizeGroupName(groupSource.name, "Grupo");
+  const domains = sanitizeDomainList(groupSource.domains);
 
   let mode = "off";
   let blockedUntil = null;
 
-  if (obj.mode === "permanent") {
+  if (groupSource.mode === "permanent") {
     mode = "permanent";
-  } else if (obj.mode === "timer") {
-    if (
-      typeof obj.blockedUntil === "number" &&
-      Number.isFinite(obj.blockedUntil) &&
-      obj.blockedUntil > now
-    ) {
-      mode = "timer";
-      blockedUntil = obj.blockedUntil;
-    } else {
-      mode = "off";
-      blockedUntil = null;
-    }
+  } else if (
+    groupSource.mode === "timer" &&
+    typeof groupSource.blockedUntil === "number" &&
+    Number.isFinite(groupSource.blockedUntil) &&
+    groupSource.blockedUntil > now
+  ) {
+    mode = "timer";
+    blockedUntil = groupSource.blockedUntil;
   }
 
   return { id, name, domains, mode, blockedUntil };
 }
 
-/**
- * Normalizes, migrates legacy flat blockedDomains, and prunes expired timestamps.
- *
- * @param {any} raw
- * @param {number} [now]
- */
-export function sanitizeState(raw, now = Date.now()) {
-  const source = raw && typeof raw === "object" ? raw : {};
+export function sanitizeState(rawState, now = Date.now()) {
+  const source = rawState && typeof rawState === "object" ? rawState : {};
 
   let groups = [];
   if (Array.isArray(source.groups)) {
     const seenIds = new Set();
-    source.groups.forEach((g, idx) => {
-      const clean = sanitizeGroup(g, now, `group-${idx + 1}`);
-      if (!seenIds.has(clean.id)) {
-        seenIds.add(clean.id);
-        groups.push(clean);
+    source.groups.forEach((rawGroup, index) => {
+      const sanitized = sanitizeGroup(rawGroup, now, `group-${index + 1}`);
+      if (!seenIds.has(sanitized.id)) {
+        seenIds.add(sanitized.id);
+        groups.push(sanitized);
       }
     });
   } else if (Array.isArray(source.blockedDomains)) {
-    // Migrate v1 flat blockedDomains into a permanent "General" group
+    // Migrate v1 flat blocklists into a permanent "General" group.
     groups = [
       {
         id: DEFAULT_GROUP_ID,
@@ -123,10 +89,10 @@ export function sanitizeState(raw, now = Date.now()) {
     ];
   }
 
-  const allDomainsSet = new Set();
-  for (const g of groups) {
-    for (const d of g.domains) {
-      allDomainsSet.add(d);
+  const knownDomains = new Set();
+  for (const group of groups) {
+    for (const domain of group.domains) {
+      knownDomains.add(domain);
     }
   }
 
@@ -134,7 +100,7 @@ export function sanitizeState(raw, now = Date.now()) {
   if (source.unlocks && typeof source.unlocks === "object") {
     for (const [domain, expiresAt] of Object.entries(source.unlocks)) {
       if (
-        allDomainsSet.has(domain) &&
+        knownDomains.has(domain) &&
         typeof expiresAt === "number" &&
         Number.isFinite(expiresAt) &&
         expiresAt > now
@@ -151,7 +117,8 @@ export function sanitizeState(raw, now = Date.now()) {
       ? source.pausedUntil
       : null;
 
-  const rawSettings = source.settings && typeof source.settings === "object" ? source.settings : {};
+  const rawSettings =
+    source.settings && typeof source.settings === "object" ? source.settings : {};
   const hasValidPin =
     typeof rawSettings.pinHash === "string" &&
     rawSettings.pinHash.length > 0 &&
@@ -170,21 +137,16 @@ export function sanitizeState(raw, now = Date.now()) {
   };
 }
 
-/**
- * Strips sensitive cryptographic hashes before sending state to UI pages.
- *
- * @param {ReturnType<typeof sanitizeState>} state
- */
 export function toPublicState(state) {
   const allDomains = new Set();
-  const groups = state.groups.map((g) => {
-    for (const d of g.domains) allDomains.add(d);
+  const groups = state.groups.map((group) => {
+    for (const domain of group.domains) allDomains.add(domain);
     return {
-      id: g.id,
-      name: g.name,
-      domains: [...g.domains],
-      mode: g.mode,
-      blockedUntil: g.blockedUntil
+      id: group.id,
+      name: group.name,
+      domains: [...group.domains],
+      mode: group.mode,
+      blockedUntil: group.blockedUntil
     };
   });
 
@@ -206,77 +168,76 @@ export async function getState(now = Date.now()) {
 }
 
 export async function saveState(state, now = Date.now()) {
-  const clean = sanitizeState(state, now);
-  await chrome.storage.local.set({ [STATE_KEY]: clean });
-  return clean;
+  const sanitized = sanitizeState(state, now);
+  await chrome.storage.local.set({ [STATE_KEY]: sanitized });
+  return sanitized;
 }
 
 export async function updateState(updater) {
   const current = await getState();
-  const next = await updater(current);
-  return saveState(next);
+  const updated = await updater(current);
+  return saveState(updated);
 }
 
-// --- Session Storage Helpers (survive MV3 service worker suspension) ---
-
-async function getSessionMap(key) {
-  const stored = await chrome.storage.session.get(key);
-  const map = stored[key];
+// Session storage persists ephemeral challenge tokens and tab URLs across MV3 service worker suspension.
+async function getSessionMap(storageKey) {
+  const stored = await chrome.storage.session.get(storageKey);
+  const map = stored[storageKey];
   return map && typeof map === "object" ? map : {};
 }
 
-export async function saveChallenge(record) {
-  const map = await getSessionMap(CHALLENGES_KEY);
+export async function saveChallenge(challenge) {
+  const challenges = await getSessionMap(CHALLENGES_KEY);
   const now = Date.now();
-  for (const [id, entry] of Object.entries(map)) {
+  for (const [id, entry] of Object.entries(challenges)) {
     if (!entry || now - entry.startedAt > 20 * 60 * 1000) {
-      delete map[id];
+      delete challenges[id];
     }
   }
-  map[record.id] = record;
-  await chrome.storage.session.set({ [CHALLENGES_KEY]: map });
+  challenges[challenge.id] = challenge;
+  await chrome.storage.session.set({ [CHALLENGES_KEY]: challenges });
 }
 
-export async function getChallenge(id) {
-  if (!id) return null;
-  const map = await getSessionMap(CHALLENGES_KEY);
-  return map[id] || null;
+export async function getChallenge(challengeId) {
+  if (!challengeId) return null;
+  const challenges = await getSessionMap(CHALLENGES_KEY);
+  return challenges[challengeId] || null;
 }
 
-export async function deleteChallenge(id) {
-  if (!id) return;
-  const map = await getSessionMap(CHALLENGES_KEY);
-  if (id in map) {
-    delete map[id];
-    await chrome.storage.session.set({ [CHALLENGES_KEY]: map });
+export async function deleteChallenge(challengeId) {
+  if (!challengeId) return;
+  const challenges = await getSessionMap(CHALLENGES_KEY);
+  if (challengeId in challenges) {
+    delete challenges[challengeId];
+    await chrome.storage.session.set({ [CHALLENGES_KEY]: challenges });
   }
 }
 
 export async function setTabTargetUrl(tabId, url) {
   if (typeof tabId !== "number" || !url) return;
-  const map = await getSessionMap(TAB_TARGETS_KEY);
-  map[String(tabId)] = { url, savedAt: Date.now() };
+  const tabTargets = await getSessionMap(TAB_TARGETS_KEY);
+  tabTargets[String(tabId)] = { url, savedAt: Date.now() };
   const now = Date.now();
-  for (const [k, v] of Object.entries(map)) {
-    if (!v || now - v.savedAt > 30 * 60 * 1000) {
-      delete map[k];
+  for (const [key, entry] of Object.entries(tabTargets)) {
+    if (!entry || now - entry.savedAt > 30 * 60 * 1000) {
+      delete tabTargets[key];
     }
   }
-  await chrome.storage.session.set({ [TAB_TARGETS_KEY]: map });
+  await chrome.storage.session.set({ [TAB_TARGETS_KEY]: tabTargets });
 }
 
 export async function getTabTargetUrl(tabId) {
   if (typeof tabId !== "number") return null;
-  const map = await getSessionMap(TAB_TARGETS_KEY);
-  return map[String(tabId)]?.url || null;
+  const tabTargets = await getSessionMap(TAB_TARGETS_KEY);
+  return tabTargets[String(tabId)]?.url || null;
 }
 
 export async function clearTabTargetUrl(tabId) {
   if (typeof tabId !== "number") return;
-  const map = await getSessionMap(TAB_TARGETS_KEY);
-  if (String(tabId) in map) {
-    delete map[String(tabId)];
-    await chrome.storage.session.set({ [TAB_TARGETS_KEY]: map });
+  const tabTargets = await getSessionMap(TAB_TARGETS_KEY);
+  if (String(tabId) in tabTargets) {
+    delete tabTargets[String(tabId)];
+    await chrome.storage.session.set({ [TAB_TARGETS_KEY]: tabTargets });
   }
 }
 
@@ -286,6 +247,6 @@ export async function setSettingsSessionUntil(expiresAt) {
 
 export async function getSettingsSessionUntil() {
   const stored = await chrome.storage.session.get(SETTINGS_SESSION_KEY);
-  const val = stored[SETTINGS_SESSION_KEY];
-  return typeof val === "number" ? val : null;
+  const expiresAt = stored[SETTINGS_SESSION_KEY];
+  return typeof expiresAt === "number" ? expiresAt : null;
 }

@@ -4,11 +4,12 @@ export const DEFAULT_WAIT_SECONDS = 20;
 export const PIN_RESET_WAIT_SECONDS = 120;
 
 export const MIN_GROUP_TIMER_MINUTES = 5;
-export const MAX_GROUP_TIMER_MINUTES = 24 * 60; // 24 hours
+export const MAX_GROUP_TIMER_MINUTES = 24 * 60;
 export const GROUP_TIMER_PRESETS = [30, 60, 120, 240];
 
 export const CHALLENGE_TTL_MS = 15 * 60 * 1000;
 export const SETTINGS_SESSION_TTL_MS = 5 * 60 * 1000;
+// Allows minor setInterval drift between the challenge tab and the service worker clock.
 const TIMING_TOLERANCE_MS = 500;
 
 export const ALLOWED_UNLOCK_DURATIONS = [5, 10, 15];
@@ -24,26 +25,14 @@ export const CHALLENGE_ACTIONS = new Set([
   "delete_group"
 ]);
 
-/**
- * Clamps waitSeconds to the allowed integer range [5, 120].
- *
- * @param {number} value
- * @returns {number}
- */
-export function clampWaitSeconds(value) {
-  const parsed = Number.parseInt(value, 10);
+export function clampWaitSeconds(secondsInput) {
+  const parsed = Number.parseInt(secondsInput, 10);
   if (!Number.isFinite(parsed)) return DEFAULT_WAIT_SECONDS;
   return Math.min(MAX_WAIT_SECONDS, Math.max(MIN_WAIT_SECONDS, parsed));
 }
 
-/**
- * Clamps group timer duration in minutes to [5, 1440].
- *
- * @param {number} value
- * @returns {number | null}
- */
-export function parseGroupTimerMinutes(value) {
-  const parsed = Number.parseInt(value, 10);
+export function parseGroupTimerMinutes(minutesInput) {
+  const parsed = Number.parseInt(minutesInput, 10);
   if (!Number.isFinite(parsed)) return null;
   if (parsed < MIN_GROUP_TIMER_MINUTES || parsed > MAX_GROUP_TIMER_MINUTES) {
     return null;
@@ -51,25 +40,11 @@ export function parseGroupTimerMinutes(value) {
   return parsed;
 }
 
-/**
- * Computes required wait duration in seconds for a given challenge action.
- *
- * @param {string} action
- * @param {{ waitSeconds?: number }} settings
- * @returns {number}
- */
 export function getRequiredWaitSeconds(action, settings) {
-  if (action === "reset_pin") {
-    return PIN_RESET_WAIT_SECONDS;
-  }
+  if (action === "reset_pin") return PIN_RESET_WAIT_SECONDS;
   return clampWaitSeconds(settings?.waitSeconds ?? DEFAULT_WAIT_SECONDS);
 }
 
-/**
- * Creates a validated challenge session record.
- *
- * @param {{ id: string, action: string, domain?: string | null, groupId?: string | null, requiredWaitSeconds: number, now?: number }} params
- */
 export function createChallengeRecord({
   id,
   action,
@@ -94,13 +69,6 @@ export function createChallengeRecord({
   };
 }
 
-/**
- * Validates wall-clock timing for a challenge record to prevent trivial DOM bypasses.
- *
- * @param {{ startedAt: number, requiredWaitSeconds: number } | null | undefined} challenge
- * @param {number} [now]
- * @returns {{ ok: boolean, reason?: string, remainingMs?: number }}
- */
 export function validateChallengeTiming(challenge, now = Date.now()) {
   if (!challenge || typeof challenge.startedAt !== "number") {
     return { ok: false, reason: "MISSING_CHALLENGE" };
@@ -123,13 +91,6 @@ export function validateChallengeTiming(challenge, now = Date.now()) {
   return { ok: true };
 }
 
-/**
- * Checks whether an unlocked settings editing session is still active.
- *
- * @param {number | null | undefined} expiresAt
- * @param {number} [now]
- * @returns {boolean}
- */
 export function isSettingsSessionActive(expiresAt, now = Date.now()) {
   return typeof expiresAt === "number" && expiresAt > now;
 }

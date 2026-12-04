@@ -8,7 +8,6 @@
   </head>
   <body class="blocked-body">
     <main class="card blocked-container stack-lg">
-      <!-- Top Header -->
       <header class="stack-sm">
         <div class="row-between">
           <div class="brand">
@@ -41,7 +40,6 @@
         </div>
       </header>
 
-      <!-- Stepper -->
       <nav class="stepper" aria-label="Pasos de verificación">
         <div id="step-pill-1" class="step-pill active">
           <span class="step-num">1</span>
@@ -57,10 +55,8 @@
         </div>
       </nav>
 
-      <!-- Global Error Banner -->
       <div id="global-error" class="banner banner-danger hidden"></div>
 
-      <!-- STEP 1: Active Countdown -->
       <section id="panel-step-1" class="stack-md">
         <div class="countdown-wrap">
           <svg class="countdown-svg" viewBox="0 0 156 156" aria-hidden="true">
@@ -99,7 +95,6 @@
         </div>
       </section>
 
-      <!-- STEP 2: Personal PIN -->
       <section id="panel-step-2" class="stack-md hidden">
         <div class="banner banner-emerald">
           Filtro 1 completado. Introduce tu PIN o contraseña personal para continuar.
@@ -135,7 +130,6 @@
         </form>
       </section>
 
-      <!-- STEP 3: Final Confirmation / Duration -->
       <section id="panel-step-3" class="stack-md hidden">
         <div id="no-pin-warning" class="banner banner-amber hidden">
           Aún no tienes un PIN configurado. Te recomendamos añadir uno en
@@ -161,7 +155,6 @@
         </button>
       </section>
 
-      <!-- SUCCESS STATE (for remove / pause actions) -->
       <section id="panel-done" class="stack-md hidden">
         <div class="banner banner-emerald" id="done-message">
           Acción completada correctamente.
@@ -174,7 +167,6 @@
         </div>
       </section>
 
-      <!-- Always-available escape hatch when past step 1 -->
       <footer id="secondary-footer" class="hidden" style="text-align: center">
         <button id="cancel-btn" class="btn btn-ghost btn-sm" type="button">
           Cancelar y volver al trabajo

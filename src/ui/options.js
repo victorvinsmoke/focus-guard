@@ -5,8 +5,9 @@ import {
 } from "../lib/challenge.js";
 import { validatePinFormat } from "../lib/crypto.js";
 import { isDomainTemporarilyUnlocked, isGroupActive } from "../lib/rules.js";
+import { formatRemainingTime } from "../lib/time.js";
 
-const params = new URLSearchParams(window.location.search);
+const queryParams = new URLSearchParams(window.location.search);
 
 const protectionBadge = document.getElementById("protection-badge");
 const feedbackBanner = document.getElementById("feedback-banner");
@@ -54,31 +55,21 @@ let state = null;
 let settingsSessionActive = false;
 let settingsSessionUntil = null;
 
-function showFeedback(text, kind = "emerald") {
+function showFeedback(text, variant = "emerald") {
   feedbackBanner.textContent = text;
-  feedbackBanner.className = `banner banner-${kind}`;
+  feedbackBanner.className = `banner banner-${variant}`;
   feedbackBanner.classList.remove("hidden");
 }
 
-function openChallenge(query) {
-  const qs = new URLSearchParams(query);
-  window.location.href = chrome.runtime.getURL(`src/ui/blocked.html?${qs.toString()}`);
+function openChallenge(challengeParams) {
+  const query = new URLSearchParams(challengeParams);
+  window.location.href = chrome.runtime.getURL(`src/ui/blocked.html?${query.toString()}`);
 }
 
-function formatRemaining(expiresAt) {
-  const secs = Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000));
-  if (secs < 60) return `${secs}s`;
-  const totalMins = Math.ceil(secs / 60);
-  if (totalMins < 60) return `${totalMins} min`;
-  const hours = Math.floor(totalMins / 60);
-  const mins = totalMins % 60;
-  return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
-}
-
-function formatPreset(mins) {
-  if (mins < 60) return `${mins} min`;
-  const h = mins / 60;
-  return h === 1 ? "1 hora" : `${h} horas`;
+function formatPreset(minutes) {
+  if (minutes < 60) return `${minutes} min`;
+  const hours = minutes / 60;
+  return hours === 1 ? "1 hora" : `${hours} horas`;
 }
 
 function renderPinSection() {
@@ -110,10 +101,10 @@ function renderGroups() {
   optionsGroupList.textContent = "";
 
   if (groups.length === 0) {
-    const empty = document.createElement("div");
-    empty.className = "empty-state";
-    empty.textContent = "No hay grupos creados todavía. Crea tu primer grupo arriba.";
-    optionsGroupList.appendChild(empty);
+    const emptyState = document.createElement("div");
+    emptyState.className = "empty-state";
+    emptyState.textContent = "No hay grupos creados todavía. Crea tu primer grupo arriba.";
+    optionsGroupList.appendChild(emptyState);
     return;
   }
 
@@ -131,7 +122,6 @@ function renderGroups() {
     }`;
     card.style.padding = "16px";
 
-    // Header: Name + badge + rename/delete
     const header = document.createElement("div");
     header.className = "row-between wrap";
 
@@ -139,10 +129,10 @@ function renderGroups() {
     titleWrap.className = "row wrap";
     titleWrap.style.gap = "8px";
 
-    const h3 = document.createElement("h3");
-    h3.style.fontSize = "15px";
-    h3.textContent = group.name;
-    titleWrap.appendChild(h3);
+    const heading = document.createElement("h3");
+    heading.style.fontSize = "15px";
+    heading.textContent = group.name;
+    titleWrap.appendChild(heading);
 
     const status = document.createElement("span");
     if (group.mode === "permanent") {
@@ -150,7 +140,7 @@ function renderGroups() {
       status.textContent = "Permanente";
     } else if (active && group.blockedUntil) {
       status.className = "badge badge-cyan";
-      status.textContent = `⏱ ${formatRemaining(group.blockedUntil)} restantes`;
+      status.textContent = `⏱ ${formatRemainingTime(group.blockedUntil, now)} restantes`;
     } else {
       status.className = "badge badge-muted";
       status.textContent = "Inactivo";
@@ -166,17 +156,17 @@ function renderGroups() {
     renameBtn.className = "btn btn-ghost btn-sm";
     renameBtn.textContent = "Renombrar";
     renameBtn.addEventListener("click", async () => {
-      const next = window.prompt("Nuevo nombre para el grupo:", group.name);
-      if (!next || next.trim() === group.name) return;
-      const res = await chrome.runtime.sendMessage({
+      const nextName = window.prompt("Nuevo nombre para el grupo:", group.name);
+      if (!nextName || nextName.trim() === group.name) return;
+      const response = await chrome.runtime.sendMessage({
         type: "RENAME_GROUP",
         groupId: group.id,
-        name: next
+        name: nextName
       });
-      if (res?.ok) {
-        state = res.state;
+      if (response?.ok) {
+        state = response.state;
         renderGroups();
-        showFeedback(`Grupo renombrado a «${next.trim()}».`);
+        showFeedback(`Grupo renombrado a «${nextName.trim()}».`);
       }
     });
     headerActions.appendChild(renameBtn);
@@ -190,12 +180,12 @@ function renderGroups() {
         openChallenge({ action: "delete_group", groupId: group.id });
         return;
       }
-      const res = await chrome.runtime.sendMessage({
+      const response = await chrome.runtime.sendMessage({
         type: "DELETE_GROUP_INACTIVE",
         groupId: group.id
       });
-      if (res?.ok) {
-        state = res.state;
+      if (response?.ok) {
+        state = response.state;
         renderGroups();
         showFeedback(`Grupo «${group.name}» eliminado.`);
       }
@@ -206,217 +196,214 @@ function renderGroups() {
     header.appendChild(headerActions);
     card.appendChild(header);
 
-    // Timer & mode control bar
     const modeBar = document.createElement("div");
     modeBar.className = "chip-bar";
 
     if (!active) {
-      for (const mins of GROUP_TIMER_PRESETS) {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "chip-btn chip-btn-cyan";
-        btn.textContent = formatPreset(mins);
-        btn.addEventListener("click", async () => {
-          const res = await chrome.runtime.sendMessage({
+      for (const presetMinutes of GROUP_TIMER_PRESETS) {
+        const presetBtn = document.createElement("button");
+        presetBtn.type = "button";
+        presetBtn.className = "chip-btn chip-btn-cyan";
+        presetBtn.textContent = formatPreset(presetMinutes);
+        presetBtn.addEventListener("click", async () => {
+          const response = await chrome.runtime.sendMessage({
             type: "ACTIVATE_GROUP",
             groupId: group.id,
             mode: "timer",
-            durationMinutes: mins
+            durationMinutes: presetMinutes
           });
-          if (res?.ok) {
-            state = res.state;
+          if (response?.ok) {
+            state = response.state;
             renderGroups();
-            showFeedback(`«${group.name}» bloqueado durante ${formatPreset(mins)}.`);
+            showFeedback(`«${group.name}» bloqueado durante ${formatPreset(presetMinutes)}.`);
           }
         });
-        modeBar.appendChild(btn);
+        modeBar.appendChild(presetBtn);
       }
 
-      const customInput = document.createElement("input");
-      customInput.type = "number";
-      customInput.min = "5";
-      customInput.max = "1440";
-      customInput.placeholder = "min";
-      customInput.className = "input";
-      customInput.style.width = "76px";
-      customInput.style.padding = "4px 8px";
-      customInput.style.fontSize = "12px";
+      const customMinutesInput = document.createElement("input");
+      customMinutesInput.type = "number";
+      customMinutesInput.min = "5";
+      customMinutesInput.max = "1440";
+      customMinutesInput.placeholder = "min";
+      customMinutesInput.className = "input";
+      customMinutesInput.style.width = "76px";
+      customMinutesInput.style.padding = "4px 8px";
+      customMinutesInput.style.fontSize = "12px";
 
-      const customBtn = document.createElement("button");
-      customBtn.type = "button";
-      customBtn.className = "chip-btn";
-      customBtn.textContent = "Activar min";
-      customBtn.addEventListener("click", async () => {
-        const mins = parseGroupTimerMinutes(customInput.value);
-        if (!mins) {
+      const customTimerBtn = document.createElement("button");
+      customTimerBtn.type = "button";
+      customTimerBtn.className = "chip-btn";
+      customTimerBtn.textContent = "Activar min";
+      customTimerBtn.addEventListener("click", async () => {
+        const minutes = parseGroupTimerMinutes(customMinutesInput.value);
+        if (!minutes) {
           showFeedback("Introduce entre 5 y 1440 minutos.", "danger");
           return;
         }
-        const res = await chrome.runtime.sendMessage({
+        const response = await chrome.runtime.sendMessage({
           type: "ACTIVATE_GROUP",
           groupId: group.id,
           mode: "timer",
-          durationMinutes: mins
+          durationMinutes: minutes
         });
-        if (res?.ok) {
-          state = res.state;
+        if (response?.ok) {
+          state = response.state;
           renderGroups();
-          showFeedback(`«${group.name}» bloqueado durante ${mins} minutos.`);
+          showFeedback(`«${group.name}» bloqueado durante ${minutes} minutos.`);
         }
       });
 
-      const permBtn = document.createElement("button");
-      permBtn.type = "button";
-      permBtn.className = "chip-btn chip-btn-primary";
-      permBtn.textContent = "Activar permanente";
-      permBtn.addEventListener("click", async () => {
-        const res = await chrome.runtime.sendMessage({
+      const permanentBtn = document.createElement("button");
+      permanentBtn.type = "button";
+      permanentBtn.className = "chip-btn chip-btn-primary";
+      permanentBtn.textContent = "Activar permanente";
+      permanentBtn.addEventListener("click", async () => {
+        const response = await chrome.runtime.sendMessage({
           type: "ACTIVATE_GROUP",
           groupId: group.id,
           mode: "permanent"
         });
-        if (res?.ok) {
-          state = res.state;
+        if (response?.ok) {
+          state = response.state;
           renderGroups();
           showFeedback(`«${group.name}» activado de forma permanente.`);
         }
       });
 
-      modeBar.appendChild(customInput);
-      modeBar.appendChild(customBtn);
-      modeBar.appendChild(permBtn);
+      modeBar.appendChild(customMinutesInput);
+      modeBar.appendChild(customTimerBtn);
+      modeBar.appendChild(permanentBtn);
     } else if (group.mode === "timer") {
-      for (const addMins of [30, 60]) {
-        const extBtn = document.createElement("button");
-        extBtn.type = "button";
-        extBtn.className = "chip-btn chip-btn-cyan";
-        extBtn.textContent = addMins === 60 ? "+1 hora" : `+${addMins} min`;
-        extBtn.addEventListener("click", async () => {
-          const res = await chrome.runtime.sendMessage({
+      for (const addMinutes of [30, 60]) {
+        const extendBtn = document.createElement("button");
+        extendBtn.type = "button";
+        extendBtn.className = "chip-btn chip-btn-cyan";
+        extendBtn.textContent = addMinutes === 60 ? "+1 hora" : `+${addMinutes} min`;
+        extendBtn.addEventListener("click", async () => {
+          const response = await chrome.runtime.sendMessage({
             type: "EXTEND_GROUP_TIMER",
             groupId: group.id,
-            addMinutes: addMins
+            addMinutes
           });
-          if (res?.ok) {
-            state = res.state;
+          if (response?.ok) {
+            state = response.state;
             renderGroups();
             showFeedback(`Temporizador de «${group.name}» ampliado.`);
           }
         });
-        modeBar.appendChild(extBtn);
+        modeBar.appendChild(extendBtn);
       }
 
-      const permBtn = document.createElement("button");
-      permBtn.type = "button";
-      permBtn.className = "chip-btn chip-btn-primary";
-      permBtn.textContent = "Pasar a permanente";
-      permBtn.addEventListener("click", async () => {
-        const res = await chrome.runtime.sendMessage({
+      const permanentBtn = document.createElement("button");
+      permanentBtn.type = "button";
+      permanentBtn.className = "chip-btn chip-btn-primary";
+      permanentBtn.textContent = "Pasar a permanente";
+      permanentBtn.addEventListener("click", async () => {
+        const response = await chrome.runtime.sendMessage({
           type: "ACTIVATE_GROUP",
           groupId: group.id,
           mode: "permanent"
         });
-        if (res?.ok) {
-          state = res.state;
+        if (response?.ok) {
+          state = response.state;
           renderGroups();
           showFeedback(`«${group.name}» ahora está bloqueado de forma permanente.`);
         }
       });
-      modeBar.appendChild(permBtn);
+      modeBar.appendChild(permanentBtn);
 
-      const offBtn = document.createElement("button");
-      offBtn.type = "button";
-      offBtn.className = "chip-btn chip-btn-danger";
-      offBtn.textContent = "Desactivar (con filtros)";
-      offBtn.addEventListener("click", () => {
+      const deactivateBtn = document.createElement("button");
+      deactivateBtn.type = "button";
+      deactivateBtn.className = "chip-btn chip-btn-danger";
+      deactivateBtn.textContent = "Desactivar (con filtros)";
+      deactivateBtn.addEventListener("click", () => {
         openChallenge({ action: "deactivate_group", groupId: group.id });
       });
-      modeBar.appendChild(offBtn);
+      modeBar.appendChild(deactivateBtn);
     } else {
-      const offBtn = document.createElement("button");
-      offBtn.type = "button";
-      offBtn.className = "chip-btn chip-btn-danger";
-      offBtn.textContent = "Desactivar (con filtros)";
-      offBtn.addEventListener("click", () => {
+      const deactivateBtn = document.createElement("button");
+      deactivateBtn.type = "button";
+      deactivateBtn.className = "chip-btn chip-btn-danger";
+      deactivateBtn.textContent = "Desactivar (con filtros)";
+      deactivateBtn.addEventListener("click", () => {
         openChallenge({ action: "deactivate_group", groupId: group.id });
       });
-      modeBar.appendChild(offBtn);
+      modeBar.appendChild(deactivateBtn);
     }
 
     card.appendChild(modeBar);
 
-    // Inline add domain form for this group
-    const addForm = document.createElement("form");
-    addForm.className = "row";
-    addForm.autocomplete = "off";
+    const addDomainForm = document.createElement("form");
+    addDomainForm.className = "row";
+    addDomainForm.autocomplete = "off";
 
-    const domInput = document.createElement("input");
-    domInput.type = "text";
-    domInput.className = "input";
-    domInput.placeholder = `Añadir web a «${group.name}» (ej. youtube.com)`;
+    const domainField = document.createElement("input");
+    domainField.type = "text";
+    domainField.className = "input";
+    domainField.placeholder = `Añadir web a «${group.name}» (ej. youtube.com)`;
 
-    const addBtn = document.createElement("button");
-    addBtn.type = "submit";
-    addBtn.className = "btn btn-secondary btn-sm";
-    addBtn.style.padding = "9px 12px";
-    addBtn.textContent = "Añadir";
+    const addDomainBtn = document.createElement("button");
+    addDomainBtn.type = "submit";
+    addDomainBtn.className = "btn btn-secondary btn-sm";
+    addDomainBtn.style.padding = "9px 12px";
+    addDomainBtn.textContent = "Añadir";
 
-    addForm.appendChild(domInput);
-    addForm.appendChild(addBtn);
+    addDomainForm.appendChild(domainField);
+    addDomainForm.appendChild(addDomainBtn);
 
-    addForm.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const raw = domInput.value.trim();
-      if (!raw) return;
-      const res = await chrome.runtime.sendMessage({
+    addDomainForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const domainText = domainField.value.trim();
+      if (!domainText) return;
+      const response = await chrome.runtime.sendMessage({
         type: "ADD_DOMAIN",
-        domain: raw,
+        domain: domainText,
         groupId: group.id
       });
-      if (!res?.ok) {
-        showFeedback(res?.error || "Dominio no válido.", "danger");
+      if (!response?.ok) {
+        showFeedback(response?.error || "Dominio no válido.", "danger");
         return;
       }
-      state = res.state;
+      state = response.state;
       renderGroups();
-      showFeedback(`${res.domain} añadido a «${group.name}».`);
+      showFeedback(`${response.domain} añadido a «${group.name}».`);
     });
-    card.appendChild(addForm);
+    card.appendChild(addDomainForm);
 
-    // Domains in this group
-    const domList = document.createElement("div");
-    domList.className = "stack-xs";
+    const domainList = document.createElement("div");
+    domainList.className = "stack-xs";
 
     if (group.domains.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "text-xs dim";
-      empty.textContent = "Sin dominios en este grupo todavía.";
-      domList.appendChild(empty);
+      const emptyHint = document.createElement("div");
+      emptyHint.className = "text-xs dim";
+      emptyHint.textContent = "Sin dominios en este grupo todavía.";
+      domainList.appendChild(emptyHint);
     } else {
       for (const domain of group.domains) {
         const row = document.createElement("div");
         row.className = "group-domain-row";
 
-        const left = document.createElement("div");
-        left.className = "row wrap";
-        left.style.gap = "8px";
+        const domainInfo = document.createElement("div");
+        domainInfo.className = "row wrap";
+        domainInfo.style.gap = "8px";
 
-        const dName = document.createElement("span");
-        dName.className = "domain-name";
-        dName.textContent = domain;
-        left.appendChild(dName);
+        const domainLabel = document.createElement("span");
+        domainLabel.className = "domain-name";
+        domainLabel.textContent = domain;
+        domainInfo.appendChild(domainLabel);
 
         const unlocked = active && isDomainTemporarilyUnlocked(domain, state, now);
         if (unlocked) {
-          const badge = document.createElement("span");
-          badge.className = "badge badge-emerald";
-          badge.textContent = `Temporal · ${formatRemaining(state.unlocks[domain])}`;
-          left.appendChild(badge);
+          const unlockBadge = document.createElement("span");
+          unlockBadge.className = "badge badge-emerald";
+          unlockBadge.textContent = `Temporal · ${formatRemainingTime(state.unlocks[domain], now)}`;
+          domainInfo.appendChild(unlockBadge);
         }
 
-        const actions = document.createElement("div");
-        actions.className = "row";
-        actions.style.gap = "6px";
+        const rowActions = document.createElement("div");
+        rowActions.className = "row";
+        rowActions.style.gap = "6px";
 
         if (unlocked) {
           const relockBtn = document.createElement("button");
@@ -424,14 +411,14 @@ function renderGroups() {
           relockBtn.className = "btn btn-emerald btn-sm";
           relockBtn.textContent = "Re-bloquear";
           relockBtn.addEventListener("click", async () => {
-            const res = await chrome.runtime.sendMessage({ type: "RELOCK_DOMAIN", domain });
-            if (res?.ok) {
-              state = res.state;
+            const response = await chrome.runtime.sendMessage({ type: "RELOCK_DOMAIN", domain });
+            if (response?.ok) {
+              state = response.state;
               renderGroups();
               showFeedback(`${domain} vuelve a estar bloqueado.`);
             }
           });
-          actions.appendChild(relockBtn);
+          rowActions.appendChild(relockBtn);
         }
 
         const removeBtn = document.createElement("button");
@@ -442,34 +429,34 @@ function renderGroups() {
           if (active) {
             openChallenge({ action: "remove", domain, groupId: group.id });
           } else {
-            const res = await chrome.runtime.sendMessage({
+            const response = await chrome.runtime.sendMessage({
               type: "REMOVE_DOMAIN_INACTIVE",
               domain,
               groupId: group.id
             });
-            if (res?.ok) {
-              state = res.state;
+            if (response?.ok) {
+              state = response.state;
               renderGroups();
               showFeedback(`${domain} eliminado de «${group.name}».`);
             }
           }
         });
-        actions.appendChild(removeBtn);
+        rowActions.appendChild(removeBtn);
 
-        row.appendChild(left);
-        row.appendChild(actions);
-        domList.appendChild(row);
+        row.appendChild(domainInfo);
+        row.appendChild(rowActions);
+        domainList.appendChild(row);
       }
     }
 
-    card.appendChild(domList);
+    card.appendChild(domainList);
     optionsGroupList.appendChild(card);
   }
 }
 
 function renderAll() {
   if (settingsSessionActive && settingsSessionUntil) {
-    sessionUnlockedText.textContent = `Edición de seguridad desbloqueada (${formatRemaining(settingsSessionUntil)} restantes).`;
+    sessionUnlockedText.textContent = `Edición de seguridad desbloqueada (${formatRemainingTime(settingsSessionUntil)} restantes).`;
     sessionUnlockedBanner.classList.remove("hidden");
     sessionLockedBanner.classList.add("hidden");
     protectionBadge.textContent = "Edición abierta";
@@ -487,18 +474,17 @@ function renderAll() {
 }
 
 async function loadState() {
-  const res = await chrome.runtime.sendMessage({ type: "GET_STATE" });
-  if (!res?.ok) {
-    showFeedback(res?.error || "No se pudo cargar la configuración.", "danger");
+  const response = await chrome.runtime.sendMessage({ type: "GET_STATE" });
+  if (!response?.ok) {
+    showFeedback(response?.error || "No se pudo cargar la configuración.", "danger");
     return;
   }
-  state = res.state;
-  settingsSessionActive = Boolean(res.settingsSessionActive);
-  settingsSessionUntil = res.settingsSessionUntil;
+  state = response.state;
+  settingsSessionActive = Boolean(response.settingsSessionActive);
+  settingsSessionUntil = response.settingsSessionUntil;
   renderAll();
 }
 
-// Create group mode toggle
 function syncCreateTimerVisibility() {
   const isTimer = createGroupMode.value === "timer";
   createTimerWrap.classList.toggle("hidden", !isTimer);
@@ -507,14 +493,14 @@ function syncCreateTimerVisibility() {
 createGroupMode.addEventListener("change", syncCreateTimerVisibility);
 syncCreateTimerVisibility();
 
-createTimerPresets.addEventListener("click", (e) => {
-  const btn = e.target.closest("button[data-mins]");
-  if (!btn) return;
-  createGroupMinutes.value = btn.dataset.mins;
+createTimerPresets.addEventListener("click", (event) => {
+  const presetBtn = event.target.closest("button[data-mins]");
+  if (!presetBtn) return;
+  createGroupMinutes.value = presetBtn.dataset.mins;
 });
 
-createGroupForm.addEventListener("submit", async (e) => {
-  e.preventDefault();
+createGroupForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
   createGroupError.textContent = "";
 
   const name = createGroupName.value.trim();
@@ -531,34 +517,33 @@ createGroupForm.addEventListener("submit", async (e) => {
     return;
   }
 
-  const res = await chrome.runtime.sendMessage({
+  const response = await chrome.runtime.sendMessage({
     type: "CREATE_GROUP",
     name,
     mode,
     durationMinutes
   });
-  if (!res?.ok) {
-    createGroupError.textContent = res?.error || "No se pudo crear el grupo.";
+  if (!response?.ok) {
+    createGroupError.textContent = response?.error || "No se pudo crear el grupo.";
     return;
   }
 
   createGroupName.value = "";
-  state = res.state;
+  state = response.state;
   renderGroups();
   showFeedback(`Grupo «${name}» creado correctamente.`);
 });
 
-// Initial PIN submit
-initialPinForm.addEventListener("submit", async (e) => {
-  e.preventDefault();
+initialPinForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
   initPinError.textContent = "";
 
   const pin = initPinInput.value.trim();
   const confirm = initPinConfirm.value.trim();
 
-  const valid = validatePinFormat(pin);
-  if (!valid.ok) {
-    initPinError.textContent = valid.error;
+  const formatCheck = validatePinFormat(pin);
+  if (!formatCheck.ok) {
+    initPinError.textContent = formatCheck.error;
     return;
   }
   if (pin !== confirm) {
@@ -566,30 +551,29 @@ initialPinForm.addEventListener("submit", async (e) => {
     return;
   }
 
-  const res = await chrome.runtime.sendMessage({ type: "SET_INITIAL_PIN", pin });
-  if (!res?.ok) {
-    initPinError.textContent = res?.error || "No se pudo guardar el PIN.";
+  const response = await chrome.runtime.sendMessage({ type: "SET_INITIAL_PIN", pin });
+  if (!response?.ok) {
+    initPinError.textContent = response?.error || "No se pudo guardar el PIN.";
     return;
   }
 
   initPinInput.value = "";
   initPinConfirm.value = "";
-  state = res.state;
+  state = response.state;
   renderAll();
   showFeedback("PIN personal configurado correctamente. El doble filtro ya está activo.");
 });
 
-// Change PIN submit
-changePinForm.addEventListener("submit", async (e) => {
-  e.preventDefault();
+changePinForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
   changePinError.textContent = "";
 
   const newPin = newPinInput.value.trim();
   const confirm = newPinConfirm.value.trim();
 
-  const valid = validatePinFormat(newPin);
-  if (!valid.ok) {
-    changePinError.textContent = valid.error;
+  const formatCheck = validatePinFormat(newPin);
+  if (!formatCheck.ok) {
+    changePinError.textContent = formatCheck.error;
     return;
   }
   if (newPin !== confirm) {
@@ -597,10 +581,10 @@ changePinForm.addEventListener("submit", async (e) => {
     return;
   }
 
-  const res = await chrome.runtime.sendMessage({ type: "UPDATE_SETTINGS", newPin });
-  if (!res?.ok) {
-    changePinError.textContent = res?.error || "No se pudo actualizar el PIN.";
-    if (res?.code === "SETTINGS_LOCKED") {
+  const response = await chrome.runtime.sendMessage({ type: "UPDATE_SETTINGS", newPin });
+  if (!response?.ok) {
+    changePinError.textContent = response?.error || "No se pudo actualizar el PIN.";
+    if (response?.code === "SETTINGS_LOCKED") {
       settingsSessionActive = false;
       renderAll();
     }
@@ -609,75 +593,73 @@ changePinForm.addEventListener("submit", async (e) => {
 
   newPinInput.value = "";
   newPinConfirm.value = "";
-  state = res.state;
+  state = response.state;
   renderAll();
   showFeedback("PIN personal actualizado correctamente.");
 });
 
 removePinBtn.addEventListener("click", async () => {
   changePinError.textContent = "";
-  const res = await chrome.runtime.sendMessage({ type: "UPDATE_SETTINGS", removePin: true });
-  if (!res?.ok) {
-    changePinError.textContent = res?.error || "No se pudo quitar el PIN.";
+  const response = await chrome.runtime.sendMessage({ type: "UPDATE_SETTINGS", removePin: true });
+  if (!response?.ok) {
+    changePinError.textContent = response?.error || "No se pudo quitar el PIN.";
     return;
   }
-  state = res.state;
+  state = response.state;
   renderAll();
   showFeedback("Se ha eliminado el PIN personal.", "amber");
 });
 
-// Wait duration presets & form
-waitPresets.addEventListener("click", (e) => {
-  const btn = e.target.closest("button[data-sec]");
-  if (!btn) return;
-  waitInput.value = btn.dataset.sec;
+waitPresets.addEventListener("click", (event) => {
+  const presetBtn = event.target.closest("button[data-sec]");
+  if (!presetBtn) return;
+  waitInput.value = presetBtn.dataset.sec;
 });
 
-waitForm.addEventListener("submit", async (e) => {
-  e.preventDefault();
+waitForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
   waitError.textContent = "";
 
   const nextSeconds = clampWaitSeconds(waitInput.value);
   waitInput.value = String(nextSeconds);
 
-  const res = await chrome.runtime.sendMessage({
+  const response = await chrome.runtime.sendMessage({
     type: "UPDATE_SETTINGS",
     waitSeconds: nextSeconds
   });
 
-  if (!res?.ok) {
-    if (res?.code === "SETTINGS_LOCKED") {
+  if (!response?.ok) {
+    if (response?.code === "SETTINGS_LOCKED") {
       waitError.textContent =
         "Reducir el tiempo de espera requiere desbloquear los ajustes primero.";
       return;
     }
-    waitError.textContent = res?.error || "No se pudo guardar la duración.";
+    waitError.textContent = response?.error || "No se pudo guardar la duración.";
     return;
   }
 
-  state = res.state;
+  state = response.state;
   renderAll();
   showFeedback(`Cuenta atrás actualizada a ${nextSeconds} segundos.`);
 });
 
-// Export / Import
 exportBtn.addEventListener("click", () => {
-  const payload = {
+  const backup = {
     version: 2,
     exportedAt: new Date().toISOString(),
-    groups: (state?.groups || []).map((g) => ({
-      name: g.name,
-      mode: g.mode === "permanent" ? "permanent" : "off",
-      domains: g.domains
+    groups: (state?.groups || []).map((group) => ({
+      name: group.name,
+      mode: group.mode === "permanent" ? "permanent" : "off",
+      domains: group.domains
     }))
   };
-  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = "focusguard-groups.json";
-  a.click();
-  URL.revokeObjectURL(url);
+  const blob = new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" });
+  const downloadUrl = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = downloadUrl;
+  link.download = "focusguard-groups.json";
+  link.click();
+  URL.revokeObjectURL(downloadUrl);
 });
 
 importBtn.addEventListener("click", () => {
@@ -689,8 +671,7 @@ importFile.addEventListener("change", async () => {
   const file = importFile.files?.[0];
   if (!file) return;
   try {
-    const text = await file.text();
-    const parsed = JSON.parse(text);
+    const parsed = JSON.parse(await file.text());
     let payload;
     if (Array.isArray(parsed?.groups)) {
       payload = { type: "IMPORT_DATA", groups: parsed.groups };
@@ -703,12 +684,12 @@ importFile.addEventListener("change", async () => {
       return;
     }
 
-    const res = await chrome.runtime.sendMessage(payload);
-    if (res?.ok) {
-      state = res.state;
+    const response = await chrome.runtime.sendMessage(payload);
+    if (response?.ok) {
+      state = response.state;
       renderGroups();
       showFeedback(
-        `Importación completada: ${res.addedGroups} grupos nuevos y ${res.addedCount} dominios añadidos.`
+        `Importación completada: ${response.addedGroups} grupos nuevos y ${response.addedCount} dominios añadidos.`
       );
     }
   } catch {
@@ -716,14 +697,13 @@ importFile.addEventListener("change", async () => {
   }
 });
 
-// Challenge triggers
 unlockSettingsBtn.addEventListener("click", () => openChallenge({ action: "settings" }));
 pinUnlockBtn.addEventListener("click", () => openChallenge({ action: "settings" }));
 forgotPinBtn.addEventListener("click", () => openChallenge({ action: "reset_pin" }));
 
-if (params.get("recovered") === "1") {
+if (queryParams.get("recovered") === "1") {
   showFeedback("PIN anterior eliminado tras la espera de recuperación. Configura tu nuevo PIN abajo.");
-} else if (params.get("unlocked") === "1") {
+} else if (queryParams.get("unlocked") === "1") {
   showFeedback("Ajustes desbloqueados durante 5 minutos.");
 }
 

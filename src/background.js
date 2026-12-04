@@ -42,53 +42,49 @@ const ALARM_UNLOCK_PREFIX = "unlock:";
 const ALARM_GROUP_PREFIX = "group:";
 const ALARM_PAUSE_GLOBAL = "pause:global";
 
+// Serialize DNR rule replacements to avoid duplicate-ID errors on concurrent updates.
 let syncQueue = Promise.resolve();
 
-function enqueueSync(fn) {
-  syncQueue = syncQueue.then(fn, fn);
-  return syncQueue;
-}
-
 function buildBlockedPageUrl(domain, targetUrl = null) {
-  const base = chrome.runtime.getURL("src/ui/blocked.html");
-  const params = new URLSearchParams({ domain });
+  const baseUrl = chrome.runtime.getURL("src/ui/blocked.html");
+  const query = new URLSearchParams({ domain });
   if (targetUrl && /^https?:\/\//i.test(targetUrl)) {
-    params.set("target", targetUrl);
+    query.set("target", targetUrl);
   }
-  return `${base}?${params.toString()}`;
+  return `${baseUrl}?${query.toString()}`;
 }
 
 async function syncAlarms(state, now = Date.now()) {
-  const existing = await chrome.alarms.getAll();
-  const desired = new Map();
+  const existingAlarms = await chrome.alarms.getAll();
+  const desiredAlarms = new Map();
 
   if (state.pausedUntil && state.pausedUntil > now) {
-    desired.set(ALARM_PAUSE_GLOBAL, state.pausedUntil);
+    desiredAlarms.set(ALARM_PAUSE_GLOBAL, state.pausedUntil);
   }
 
   for (const [domain, expiresAt] of Object.entries(state.unlocks || {})) {
     if (expiresAt > now) {
-      desired.set(`${ALARM_UNLOCK_PREFIX}${domain}`, expiresAt);
+      desiredAlarms.set(`${ALARM_UNLOCK_PREFIX}${domain}`, expiresAt);
     }
   }
 
   for (const group of state.groups || []) {
     if (group.mode === "timer" && group.blockedUntil && group.blockedUntil > now) {
-      desired.set(`${ALARM_GROUP_PREFIX}${group.id}`, group.blockedUntil);
+      desiredAlarms.set(`${ALARM_GROUP_PREFIX}${group.id}`, group.blockedUntil);
     }
   }
 
-  for (const alarm of existing) {
-    const managed =
+  for (const alarm of existingAlarms) {
+    const isManaged =
       alarm.name === ALARM_PAUSE_GLOBAL ||
       alarm.name.startsWith(ALARM_UNLOCK_PREFIX) ||
       alarm.name.startsWith(ALARM_GROUP_PREFIX);
-    if (managed && !desired.has(alarm.name)) {
+    if (isManaged && !desiredAlarms.has(alarm.name)) {
       await chrome.alarms.clear(alarm.name);
     }
   }
 
-  for (const [name, when] of desired.entries()) {
+  for (const [name, when] of desiredAlarms.entries()) {
     await chrome.alarms.create(name, { when });
   }
 }
@@ -100,18 +96,20 @@ async function syncBadge(state, now = Date.now()) {
     return;
   }
 
-  const activeUnlocks = Object.values(state.unlocks || {}).filter((ts) => ts > now).length;
-  if (activeUnlocks > 0) {
-    await chrome.action.setBadgeText({ text: String(activeUnlocks) });
+  const activeUnlockCount = Object.values(state.unlocks || {}).filter(
+    (expiresAt) => expiresAt > now
+  ).length;
+  if (activeUnlockCount > 0) {
+    await chrome.action.setBadgeText({ text: String(activeUnlockCount) });
     await chrome.action.setBadgeBackgroundColor({ color: "#059669" });
     return;
   }
 
-  const activeTimedGroups = (state.groups || []).filter(
-    (g) => g.mode === "timer" && g.blockedUntil && g.blockedUntil > now
+  const activeTimedGroupCount = (state.groups || []).filter(
+    (group) => group.mode === "timer" && group.blockedUntil && group.blockedUntil > now
   ).length;
-  if (activeTimedGroups > 0) {
-    await chrome.action.setBadgeText({ text: `${activeTimedGroups}T` });
+  if (activeTimedGroupCount > 0) {
+    await chrome.action.setBadgeText({ text: `${activeTimedGroupCount}T` });
     await chrome.action.setBadgeBackgroundColor({ color: "#4f46e5" });
     return;
   }
@@ -119,54 +117,50 @@ async function syncBadge(state, now = Date.now()) {
   await chrome.action.setBadgeText({ text: "" });
 }
 
-async function syncBlockingRules(state, now = Date.now()) {
-  const existingRules = await chrome.declarativeNetRequest.getDynamicRules();
-  const removeRuleIds = existingRules.map((rule) => rule.id);
-  const addRules = buildBlockingRules(state, now);
-
-  await chrome.declarativeNetRequest.updateDynamicRules({
-    removeRuleIds,
-    addRules
-  });
-}
-
 async function enforceBlockedTabs(state, now = Date.now()) {
   if (isBlockerPaused(state, now)) return;
   const activeDomains = getActiveGroupDomains(state, now);
   if (activeDomains.length === 0) return;
 
-  const tabs = await chrome.tabs.query({});
-  for (const tab of tabs) {
+  const openTabs = await chrome.tabs.query({});
+  for (const tab of openTabs) {
     if (!tab.id || !tab.url) continue;
-    const matched = findMatchingBlockedDomain(tab.url, activeDomains);
-    if (matched && isDomainActivelyBlocked(matched, state, now)) {
+    const matchedDomain = findMatchingBlockedDomain(tab.url, activeDomains);
+    if (matchedDomain && isDomainActivelyBlocked(matchedDomain, state, now)) {
       await setTabTargetUrl(tab.id, tab.url);
       try {
         await chrome.tabs.update(tab.id, {
-          url: buildBlockedPageUrl(matched, tab.url)
+          url: buildBlockedPageUrl(matchedDomain, tab.url)
         });
       } catch {
-        // Tab may have been closed concurrently
+        // Tab closed between query and update.
       }
     }
   }
 }
 
-async function syncAll({ enforceTabs = false } = {}) {
-  return enqueueSync(async () => {
+function syncAll({ enforceTabs = false } = {}) {
+  const runSync = async () => {
     const now = Date.now();
     const state = await saveState(await getState(now), now);
-    await syncBlockingRules(state, now);
+
+    const existingRules = await chrome.declarativeNetRequest.getDynamicRules();
+    await chrome.declarativeNetRequest.updateDynamicRules({
+      removeRuleIds: existingRules.map((rule) => rule.id),
+      addRules: buildBlockingRules(state, now)
+    });
+
     await syncAlarms(state, now);
     await syncBadge(state, now);
     if (enforceTabs) {
       await enforceBlockedTabs(state, now);
     }
     return state;
-  });
-}
+  };
 
-// --- Lifecycle Listeners ---
+  syncQueue = syncQueue.then(runSync, runSync);
+  return syncQueue;
+}
 
 chrome.runtime.onInstalled.addListener(() => {
   syncAll({ enforceTabs: true });
@@ -177,31 +171,31 @@ chrome.runtime.onStartup.addListener(() => {
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (
-    alarm.name === ALARM_PAUSE_GLOBAL ||
-    alarm.name.startsWith(ALARM_UNLOCK_PREFIX)
-  ) {
+  if (alarm.name === ALARM_PAUSE_GLOBAL || alarm.name.startsWith(ALARM_UNLOCK_PREFIX)) {
     syncAll({ enforceTabs: true });
   } else if (alarm.name.startsWith(ALARM_GROUP_PREFIX)) {
     syncAll({ enforceTabs: false });
   }
 });
 
+// Fallback for SPA route transitions that bypass main_frame DNR redirects.
 chrome.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
   if (!changeInfo.url || !/^https?:\/\//i.test(changeInfo.url)) return;
 
   const now = Date.now();
   const state = await getState(now);
-  const activeDomains = getActiveGroupDomains(state, now);
-  const matched = findMatchingBlockedDomain(changeInfo.url, activeDomains);
-  if (matched && isDomainActivelyBlocked(matched, state, now)) {
+  const matchedDomain = findMatchingBlockedDomain(
+    changeInfo.url,
+    getActiveGroupDomains(state, now)
+  );
+  if (matchedDomain && isDomainActivelyBlocked(matchedDomain, state, now)) {
     await setTabTargetUrl(tabId, changeInfo.url);
     try {
       await chrome.tabs.update(tabId, {
-        url: buildBlockedPageUrl(matched, changeInfo.url)
+        url: buildBlockedPageUrl(matchedDomain, changeInfo.url)
       });
     } catch {
-      // Ignore if tab was closed or already redirected
+      // Tab closed or already redirected.
     }
   }
 });
@@ -209,8 +203,6 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
 chrome.tabs.onRemoved.addListener((tabId) => {
   clearTabTargetUrl(tabId);
 });
-
-// --- Message Handlers ---
 
 async function handleMessage(message, sender) {
   const type = message?.type;
@@ -229,8 +221,8 @@ async function handleMessage(message, sender) {
     }
 
     case "CREATE_GROUP": {
-      const name = sanitizeGroupName(message.name, "");
-      if (!name) {
+      const groupName = sanitizeGroupName(message.name, "");
+      if (!groupName) {
         return { ok: false, error: "Escribe un nombre para el grupo." };
       }
 
@@ -241,62 +233,61 @@ async function handleMessage(message, sender) {
 
       let blockedUntil = null;
       if (mode === "timer") {
-        const mins = parseGroupTimerMinutes(message.durationMinutes);
-        if (!mins) {
+        const timerMinutes = parseGroupTimerMinutes(message.durationMinutes);
+        if (!timerMinutes) {
           return {
             ok: false,
             error: "El temporizador debe estar entre 5 minutos y 24 horas."
           };
         }
-        blockedUntil = now + mins * 60 * 1000;
+        blockedUntil = now + timerMinutes * 60 * 1000;
       }
 
-      const incomingDomains = Array.isArray(message.domains) ? message.domains : [];
-      const newGroup = {
+      const createdGroup = {
         id: crypto.randomUUID(),
-        name,
-        domains: incomingDomains,
+        name: groupName,
+        domains: Array.isArray(message.domains) ? message.domains : [],
         mode,
         blockedUntil
       };
 
       const nextState = await updateState((current) => ({
         ...current,
-        groups: [...current.groups, newGroup]
+        groups: [...current.groups, createdGroup]
       }));
 
       await syncAll({ enforceTabs: mode !== "off" });
       return {
         ok: true,
-        groupId: newGroup.id,
+        groupId: createdGroup.id,
         state: toPublicState(nextState)
       };
     }
 
     case "RENAME_GROUP": {
-      const name = sanitizeGroupName(message.name, "");
-      if (!name) {
+      const groupName = sanitizeGroupName(message.name, "");
+      if (!groupName) {
         return { ok: false, error: "El nombre del grupo no puede estar vacío." };
       }
 
-      let found = false;
+      let matched = false;
       const nextState = await updateState((current) => ({
         ...current,
-        groups: current.groups.map((g) => {
-          if (g.id !== message.groupId) return g;
-          found = true;
-          return { ...g, name };
+        groups: current.groups.map((group) => {
+          if (group.id !== message.groupId) return group;
+          matched = true;
+          return { ...group, name: groupName };
         })
       }));
 
-      if (!found) return { ok: false, error: "Grupo no encontrado." };
+      if (!matched) return { ok: false, error: "Grupo no encontrado." };
       return { ok: true, state: toPublicState(nextState) };
     }
 
     case "ACTIVATE_GROUP": {
       const current = await getState(now);
-      const target = current.groups.find((g) => g.id === message.groupId);
-      if (!target) {
+      const targetGroup = current.groups.find((group) => group.id === message.groupId);
+      if (!targetGroup) {
         return { ok: false, error: "Grupo no encontrado." };
       }
 
@@ -307,16 +298,16 @@ async function handleMessage(message, sender) {
 
       let nextBlockedUntil = null;
       if (mode === "timer") {
-        const mins = parseGroupTimerMinutes(message.durationMinutes);
-        if (!mins) {
+        const timerMinutes = parseGroupTimerMinutes(message.durationMinutes);
+        if (!timerMinutes) {
           return {
             ok: false,
             error: "El temporizador debe estar entre 5 minutos y 24 horas."
           };
         }
-        nextBlockedUntil = now + mins * 60 * 1000;
+        nextBlockedUntil = now + timerMinutes * 60 * 1000;
 
-        if (target.mode === "permanent") {
+        if (targetGroup.mode === "permanent") {
           return {
             ok: false,
             code: "GROUP_PROTECTED",
@@ -324,7 +315,11 @@ async function handleMessage(message, sender) {
               "Este grupo es permanente. Desactívalo pasando los filtros antes de cambiarlo a temporizador."
           };
         }
-        if (target.mode === "timer" && target.blockedUntil && nextBlockedUntil < target.blockedUntil) {
+        if (
+          targetGroup.mode === "timer" &&
+          targetGroup.blockedUntil &&
+          nextBlockedUntil < targetGroup.blockedUntil
+        ) {
           return {
             ok: false,
             code: "GROUP_PROTECTED",
@@ -336,8 +331,10 @@ async function handleMessage(message, sender) {
 
       const nextState = await updateState((state) => ({
         ...state,
-        groups: state.groups.map((g) =>
-          g.id === target.id ? { ...g, mode, blockedUntil: nextBlockedUntil } : g
+        groups: state.groups.map((group) =>
+          group.id === targetGroup.id
+            ? { ...group, mode, blockedUntil: nextBlockedUntil }
+            : group
         )
       }));
 
@@ -346,24 +343,32 @@ async function handleMessage(message, sender) {
     }
 
     case "EXTEND_GROUP_TIMER": {
-      const addMins = Number.parseInt(message.addMinutes, 10);
-      if (!Number.isFinite(addMins) || addMins < 5 || addMins > 240) {
+      const addMinutes = Number.parseInt(message.addMinutes, 10);
+      if (!Number.isFinite(addMinutes) || addMinutes < 5 || addMinutes > 240) {
         return { ok: false, error: "Incremento de tiempo inválido." };
       }
 
       const current = await getState(now);
-      const target = current.groups.find((g) => g.id === message.groupId);
-      if (!target || target.mode !== "timer" || !target.blockedUntil || target.blockedUntil <= now) {
+      const targetGroup = current.groups.find((group) => group.id === message.groupId);
+      if (
+        !targetGroup ||
+        targetGroup.mode !== "timer" ||
+        !targetGroup.blockedUntil ||
+        targetGroup.blockedUntil <= now
+      ) {
         return { ok: false, error: "Este grupo no tiene un temporizador activo." };
       }
 
-      const maxUntil = now + MAX_GROUP_TIMER_MINUTES * 60 * 1000;
-      const nextUntil = Math.min(maxUntil, target.blockedUntil + addMins * 60 * 1000);
+      const maxBlockedUntil = now + MAX_GROUP_TIMER_MINUTES * 60 * 1000;
+      const extendedUntil = Math.min(
+        maxBlockedUntil,
+        targetGroup.blockedUntil + addMinutes * 60 * 1000
+      );
 
       const nextState = await updateState((state) => ({
         ...state,
-        groups: state.groups.map((g) =>
-          g.id === target.id ? { ...g, blockedUntil: nextUntil } : g
+        groups: state.groups.map((group) =>
+          group.id === targetGroup.id ? { ...group, blockedUntil: extendedUntil } : group
         )
       }));
 
@@ -373,10 +378,10 @@ async function handleMessage(message, sender) {
 
     case "DELETE_GROUP_INACTIVE": {
       const current = await getState(now);
-      const target = current.groups.find((g) => g.id === message.groupId);
-      if (!target) return { ok: false, error: "Grupo no encontrado." };
+      const targetGroup = current.groups.find((group) => group.id === message.groupId);
+      if (!targetGroup) return { ok: false, error: "Grupo no encontrado." };
 
-      if (isGroupActive(target, now)) {
+      if (isGroupActive(targetGroup, now)) {
         return {
           ok: false,
           code: "GROUP_PROTECTED",
@@ -386,7 +391,7 @@ async function handleMessage(message, sender) {
 
       const nextState = await updateState((state) => ({
         ...state,
-        groups: state.groups.filter((g) => g.id !== target.id)
+        groups: state.groups.filter((group) => group.id !== targetGroup.id)
       }));
 
       await syncAll({ enforceTabs: false });
@@ -414,20 +419,17 @@ async function handleMessage(message, sender) {
           });
         }
 
-        let target = targetGroupId
-          ? groups.find((g) => g.id === targetGroupId)
-          : groups[0];
-        if (!target) {
-          target = groups[0];
-        }
-        targetGroupId = target.id;
-        targetWasActive = isGroupActive(target, now);
+        const targetGroup =
+          (targetGroupId && groups.find((group) => group.id === targetGroupId)) || groups[0];
+        targetGroupId = targetGroup.id;
+        targetWasActive = isGroupActive(targetGroup, now);
 
-        groups = groups.map((g) => {
-          if (g.id !== target.id) return g;
-          const set = new Set(g.domains);
-          set.add(domain);
-          return { ...g, domains: Array.from(set) };
+        groups = groups.map((group) => {
+          if (group.id !== targetGroup.id) return group;
+          return {
+            ...group,
+            domains: Array.from(new Set([...group.domains, domain]))
+          };
         });
 
         const unlocks = { ...current.unlocks };
@@ -447,10 +449,10 @@ async function handleMessage(message, sender) {
       if (!domain) return { ok: false, error: "Dominio inválido." };
 
       const current = await getState(now);
-      const target = current.groups.find((g) => g.id === message.groupId);
-      if (!target) return { ok: false, error: "Grupo no encontrado." };
+      const targetGroup = current.groups.find((group) => group.id === message.groupId);
+      if (!targetGroup) return { ok: false, error: "Grupo no encontrado." };
 
-      if (isGroupActive(target, now)) {
+      if (isGroupActive(targetGroup, now)) {
         return {
           ok: false,
           code: "GROUP_PROTECTED",
@@ -460,10 +462,10 @@ async function handleMessage(message, sender) {
 
       const nextState = await updateState((state) => ({
         ...state,
-        groups: state.groups.map((g) =>
-          g.id === target.id
-            ? { ...g, domains: g.domains.filter((d) => d !== domain) }
-            : g
+        groups: state.groups.map((group) =>
+          group.id === targetGroup.id
+            ? { ...group, domains: group.domains.filter((entry) => entry !== domain) }
+            : group
         )
       }));
 
@@ -477,37 +479,42 @@ async function handleMessage(message, sender) {
       let addedGroups = 0;
 
       const nextState = await updateState((current) => {
-        let groups = current.groups.map((g) => ({ ...g, domains: [...g.domains] }));
+        const groups = current.groups.map((group) => ({
+          ...group,
+          domains: [...group.domains]
+        }));
 
         if (Array.isArray(message.groups)) {
-          for (const rawG of message.groups) {
-            const name = sanitizeGroupName(rawG?.name, "Importado");
-            const incomingDomains = Array.isArray(rawG?.domains) ? rawG.domains : [];
-            let existing = groups.find(
-              (g) => g.name.toLowerCase() === name.toLowerCase()
+          for (const importedGroup of message.groups) {
+            const name = sanitizeGroupName(importedGroup?.name, "Importado");
+            const incomingDomains = Array.isArray(importedGroup?.domains)
+              ? importedGroup.domains
+              : [];
+            let existingGroup = groups.find(
+              (group) => group.name.toLowerCase() === name.toLowerCase()
             );
 
-            if (!existing) {
-              existing = {
+            if (!existingGroup) {
+              existingGroup = {
                 id: crypto.randomUUID(),
                 name,
                 domains: [],
-                mode: rawG?.mode === "permanent" ? "permanent" : "off",
+                mode: importedGroup?.mode === "permanent" ? "permanent" : "off",
                 blockedUntil: null
               };
-              groups.push(existing);
+              groups.push(existingGroup);
               addedGroups++;
             }
 
-            const set = new Set(existing.domains);
-            for (const d of incomingDomains) {
-              const norm = normalizeDomain(d);
-              if (norm && !set.has(norm)) {
-                set.add(norm);
+            const domainSet = new Set(existingGroup.domains);
+            for (const rawDomain of incomingDomains) {
+              const normalized = normalizeDomain(rawDomain);
+              if (normalized && !domainSet.has(normalized)) {
+                domainSet.add(normalized);
                 addedCount++;
               }
             }
-            existing.domains = Array.from(set);
+            existingGroup.domains = Array.from(domainSet);
           }
         } else if (Array.isArray(message.domains)) {
           if (groups.length === 0) {
@@ -520,16 +527,16 @@ async function handleMessage(message, sender) {
             });
             addedGroups++;
           }
-          const target = groups[0];
-          const set = new Set(target.domains);
-          for (const d of message.domains) {
-            const norm = normalizeDomain(d);
-            if (norm && !set.has(norm)) {
-              set.add(norm);
+          const targetGroup = groups[0];
+          const domainSet = new Set(targetGroup.domains);
+          for (const rawDomain of message.domains) {
+            const normalized = normalizeDomain(rawDomain);
+            if (normalized && !domainSet.has(normalized)) {
+              domainSet.add(normalized);
               addedCount++;
             }
           }
-          target.domains = Array.from(set);
+          targetGroup.domains = Array.from(domainSet);
         }
 
         return { ...current, groups };
@@ -571,8 +578,8 @@ async function handleMessage(message, sender) {
         };
       }
 
-      const check = validatePinFormat(message.pin);
-      if (!check.ok) return { ok: false, error: check.error };
+      const formatCheck = validatePinFormat(message.pin);
+      if (!formatCheck.ok) return { ok: false, error: formatCheck.error };
 
       const { hashHex, saltHex } = await hashPin(message.pin);
       const nextState = await updateState((state) => ({
@@ -588,13 +595,12 @@ async function handleMessage(message, sender) {
 
     case "UPDATE_SETTINGS": {
       const current = await getState(now);
-      const sessionUntil = await getSettingsSessionUntil();
-      const sessionActive = isSettingsSessionActive(sessionUntil, now);
+      const sessionActive = isSettingsSessionActive(await getSettingsSessionUntil(), now);
 
-      const wantsWaitChange = message.waitSeconds !== undefined;
-      const nextWait = wantsWaitChange
-        ? clampWaitSeconds(message.waitSeconds)
-        : current.settings.waitSeconds;
+      const nextWait =
+        message.waitSeconds !== undefined
+          ? clampWaitSeconds(message.waitSeconds)
+          : current.settings.waitSeconds;
       const isWeakeningWait = nextWait < current.settings.waitSeconds;
       const wantsPinChange = typeof message.newPin === "string" && message.newPin.length > 0;
       const wantsPinRemoval = message.removePin === true;
@@ -619,8 +625,8 @@ async function handleMessage(message, sender) {
         pinHash = null;
         pinSalt = null;
       } else if (wantsPinChange) {
-        const check = validatePinFormat(message.newPin);
-        if (!check.ok) return { ok: false, error: check.error };
+        const formatCheck = validatePinFormat(message.newPin);
+        if (!formatCheck.ok) return { ok: false, error: formatCheck.error };
         const derived = await hashPin(message.newPin);
         pinHash = derived.hashHex;
         pinSalt = derived.saltHex;
@@ -628,11 +634,7 @@ async function handleMessage(message, sender) {
 
       const nextState = await updateState((state) => ({
         ...state,
-        settings: {
-          waitSeconds: nextWait,
-          pinHash,
-          pinSalt
-        }
+        settings: { waitSeconds: nextWait, pinHash, pinSalt }
       }));
 
       return { ok: true, state: toPublicState(nextState) };
@@ -641,26 +643,25 @@ async function handleMessage(message, sender) {
     case "START_CHALLENGE": {
       const action = CHALLENGE_ACTIONS.has(message.action) ? message.action : "unlock";
       const domain = message.domain ? normalizeDomain(message.domain) : null;
-      const groupId = typeof message.groupId === "string" && message.groupId ? message.groupId : null;
+      const groupId =
+        typeof message.groupId === "string" && message.groupId ? message.groupId : null;
       const state = await getState(now);
-      const requiredWaitSeconds = getRequiredWaitSeconds(action, state.settings);
 
       const challenge = createChallengeRecord({
         id: crypto.randomUUID(),
         action,
         domain,
         groupId,
-        requiredWaitSeconds,
+        requiredWaitSeconds: getRequiredWaitSeconds(action, state.settings),
         now
       });
       await saveChallenge(challenge);
 
       const tabTargetUrl =
-        action === "unlock" && sender?.tab?.id
-          ? await getTabTargetUrl(sender.tab.id)
-          : null;
-
-      const group = groupId ? state.groups.find((g) => g.id === groupId) || null : null;
+        action === "unlock" && sender?.tab?.id ? await getTabTargetUrl(sender.tab.id) : null;
+      const targetGroup = groupId
+        ? state.groups.find((group) => group.id === groupId) || null
+        : null;
       const blockingGroups = domain ? getActiveGroupsForDomain(domain, state, now) : [];
 
       return {
@@ -669,7 +670,7 @@ async function handleMessage(message, sender) {
         action: challenge.action,
         domain: challenge.domain,
         groupId: challenge.groupId,
-        group,
+        group: targetGroup,
         blockingGroups,
         requiredWaitSeconds: challenge.requiredWaitSeconds,
         hasPin: Boolean(state.settings.pinHash && state.settings.pinSalt),
@@ -694,12 +695,12 @@ async function handleMessage(message, sender) {
 
       const state = await getState(now);
       if (challenge.action !== "reset_pin" && state.settings.pinHash && state.settings.pinSalt) {
-        const valid = await verifyPin(
+        const pinMatches = await verifyPin(
           message.pin,
           state.settings.pinHash,
           state.settings.pinSalt
         );
-        if (!valid) {
+        if (!pinMatches) {
           return { ok: false, code: "INVALID_PIN", error: "PIN o contraseña incorrectos." };
         }
       }
@@ -723,12 +724,12 @@ async function handleMessage(message, sender) {
 
       const state = await getState(now);
       if (challenge.action !== "reset_pin" && state.settings.pinHash && state.settings.pinSalt) {
-        const valid = await verifyPin(
+        const pinMatches = await verifyPin(
           message.pin,
           state.settings.pinHash,
           state.settings.pinSalt
         );
-        if (!valid) {
+        if (!pinMatches) {
           return { ok: false, code: "INVALID_PIN", error: "PIN o contraseña incorrectos." };
         }
       }
@@ -739,44 +740,41 @@ async function handleMessage(message, sender) {
         if (!challenge.domain) {
           return { ok: false, error: "Falta el dominio a desbloquear." };
         }
-        const minutes = Number.parseInt(message.durationMinutes, 10);
-        if (!ALLOWED_UNLOCK_DURATIONS.includes(minutes)) {
+        const unlockMinutes = Number.parseInt(message.durationMinutes, 10);
+        if (!ALLOWED_UNLOCK_DURATIONS.includes(unlockMinutes)) {
           return { ok: false, error: "Duración de desbloqueo no válida." };
         }
 
-        const expiresAt = now + minutes * 60 * 1000;
         await updateState((current) => ({
           ...current,
           unlocks: {
             ...current.unlocks,
-            [challenge.domain]: expiresAt
+            [challenge.domain]: now + unlockMinutes * 60 * 1000
           }
         }));
         await syncAll({ enforceTabs: false });
 
-        const storedTarget =
-          sender?.tab?.id ? await getTabTargetUrl(sender.tab.id) : null;
+        const storedTargetUrl = sender?.tab?.id ? await getTabTargetUrl(sender.tab.id) : null;
         if (sender?.tab?.id) {
           await clearTabTargetUrl(sender.tab.id);
         }
 
-        const candidate = message.targetUrl || storedTarget;
-        if (candidate && /^https?:\/\//i.test(candidate)) {
-          redirectUrl = candidate;
-        } else {
-          redirectUrl = `https://${challenge.domain}`;
-        }
+        const candidateUrl = message.targetUrl || storedTargetUrl;
+        redirectUrl =
+          candidateUrl && /^https?:\/\//i.test(candidateUrl)
+            ? candidateUrl
+            : `https://${challenge.domain}`;
       } else if (challenge.action === "remove") {
         if (!challenge.domain) {
           return { ok: false, error: "Falta el dominio a eliminar." };
         }
         await updateState((current) => ({
           ...current,
-          groups: current.groups.map((g) => {
-            if (challenge.groupId && g.id !== challenge.groupId) return g;
+          groups: current.groups.map((group) => {
+            if (challenge.groupId && group.id !== challenge.groupId) return group;
             return {
-              ...g,
-              domains: g.domains.filter((d) => d !== challenge.domain)
+              ...group,
+              domains: group.domains.filter((entry) => entry !== challenge.domain)
             };
           })
         }));
@@ -787,10 +785,10 @@ async function handleMessage(message, sender) {
         }
         await updateState((current) => ({
           ...current,
-          groups: current.groups.map((g) =>
-            g.id === challenge.groupId
-              ? { ...g, mode: "off", blockedUntil: null }
-              : g
+          groups: current.groups.map((group) =>
+            group.id === challenge.groupId
+              ? { ...group, mode: "off", blockedUntil: null }
+              : group
           )
         }));
         await syncAll({ enforceTabs: false });
@@ -800,17 +798,17 @@ async function handleMessage(message, sender) {
         }
         await updateState((current) => ({
           ...current,
-          groups: current.groups.filter((g) => g.id !== challenge.groupId)
+          groups: current.groups.filter((group) => group.id !== challenge.groupId)
         }));
         await syncAll({ enforceTabs: false });
       } else if (challenge.action === "pause") {
-        const minutes = Number.parseInt(message.durationMinutes, 10);
-        if (!ALLOWED_PAUSE_DURATIONS.includes(minutes)) {
+        const pauseMinutes = Number.parseInt(message.durationMinutes, 10);
+        if (!ALLOWED_PAUSE_DURATIONS.includes(pauseMinutes)) {
           return { ok: false, error: "Duración de pausa no válida." };
         }
         await updateState((current) => ({
           ...current,
-          pausedUntil: now + minutes * 60 * 1000
+          pausedUntil: now + pauseMinutes * 60 * 1000
         }));
         await syncAll({ enforceTabs: false });
       } else if (challenge.action === "settings") {
@@ -819,23 +817,19 @@ async function handleMessage(message, sender) {
       } else if (challenge.action === "reset_pin") {
         await updateState((current) => ({
           ...current,
-          settings: {
-            ...current.settings,
-            pinHash: null,
-            pinSalt: null
-          }
+          settings: { ...current.settings, pinHash: null, pinSalt: null }
         }));
         await setSettingsSessionUntil(now + SETTINGS_SESSION_TTL_MS);
         redirectUrl = chrome.runtime.getURL("src/ui/options.html?recovered=1");
       }
 
       await deleteChallenge(challenge.id);
-      const updated = await getState(Date.now());
+      const updatedState = await getState(Date.now());
       return {
         ok: true,
         action: challenge.action,
         redirectUrl,
-        state: toPublicState(updated)
+        state: toPublicState(updatedState)
       };
     }
 

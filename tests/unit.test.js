@@ -25,6 +25,7 @@ import {
   isGroupActive
 } from "../src/lib/rules.js";
 import { sanitizeState, toPublicState } from "../src/lib/storage.js";
+import { formatRemainingTime } from "../src/lib/time.js";
 
 const results = [];
 
@@ -37,19 +38,17 @@ async function test(name, fn) {
   }
 }
 
-function assertEqual(actual, expected, msg = "") {
-  const a = JSON.stringify(actual);
-  const e = JSON.stringify(expected);
-  if (a !== e) {
-    throw new Error(`${msg ? msg + ": " : ""}Expected ${e}, got ${a}`);
+function assertEqual(actual, expected, context = "") {
+  const actualJson = JSON.stringify(actual);
+  const expectedJson = JSON.stringify(expected);
+  if (actualJson !== expectedJson) {
+    throw new Error(`${context ? context + ": " : ""}Expected ${expectedJson}, got ${actualJson}`);
   }
 }
 
-function assert(cond, msg = "Assertion failed") {
-  if (!cond) throw new Error(msg);
+function assert(condition, message = "Assertion failed") {
+  if (!condition) throw new Error(message);
 }
-
-// --- domain.js tests ---
 
 await test("normalizeDomain strips protocol, www, path, query, and port", () => {
   assertEqual(normalizeDomain("https://www.YouTube.com/watch?v=abc"), "youtube.com");
@@ -84,8 +83,6 @@ await test("extractHostname and findMatchingBlockedDomain pick most specific mat
   assertEqual(findMatchingBlockedDomain("https://example.org", ["youtube.com"]), null);
 });
 
-// --- crypto.js tests ---
-
 await test("validatePinFormat enforces 4-64 char length", () => {
   assertEqual(validatePinFormat("123").ok, false);
   assertEqual(validatePinFormat("1234").ok, true);
@@ -93,17 +90,15 @@ await test("validatePinFormat enforces 4-64 char length", () => {
 });
 
 await test("hashPin and verifyPin work with PBKDF2-SHA256 and unique salts", async () => {
-  const h1 = await hashPin("mi-pin-2026");
-  const h2 = await hashPin("mi-pin-2026");
+  const firstHash = await hashPin("mi-pin-2026");
+  const secondHash = await hashPin("mi-pin-2026");
 
-  assert(h1.saltHex !== h2.saltHex, "Salts must be random");
-  assert(h1.hashHex !== h2.hashHex, "Hashes with different salts must differ");
-  assertEqual(await verifyPin("mi-pin-2026", h1.hashHex, h1.saltHex), true);
-  assertEqual(await verifyPin("mi-pin-2026", h2.hashHex, h2.saltHex), true);
-  assertEqual(await verifyPin("wrong-pin", h1.hashHex, h1.saltHex), false);
+  assert(firstHash.saltHex !== secondHash.saltHex, "Salts must be random");
+  assert(firstHash.hashHex !== secondHash.hashHex, "Hashes with different salts must differ");
+  assertEqual(await verifyPin("mi-pin-2026", firstHash.hashHex, firstHash.saltHex), true);
+  assertEqual(await verifyPin("mi-pin-2026", secondHash.hashHex, secondHash.saltHex), true);
+  assertEqual(await verifyPin("wrong-pin", firstHash.hashHex, firstHash.saltHex), false);
 });
-
-// --- rules.js tests (groups + timers + unlocks + pause) ---
 
 await test("buildBlockingRules unions active permanent & timed groups, skips off/expired/unlocked", () => {
   const now = 1_000_000;
@@ -138,9 +133,7 @@ await test("buildBlockingRules unions active permanent & timed groups, skips off
         blockedUntil: null
       }
     ],
-    unlocks: {
-      "instagram.com": now + 60_000
-    },
+    unlocks: { "instagram.com": now + 60_000 },
     pausedUntil: null
   };
 
@@ -151,7 +144,7 @@ await test("buildBlockingRules unions active permanent & timed groups, skips off
 
   assertEqual(getActiveGroupDomains(state, now), ["instagram.com", "reddit.com", "youtube.com"]);
   assertEqual(
-    getActiveGroupsForDomain("youtube.com", state, now).map((g) => g.id),
+    getActiveGroupsForDomain("youtube.com", state, now).map((group) => group.id),
     ["social", "study"]
   );
   assertEqual(isDomainTemporarilyUnlocked("instagram.com", state, now), true);
@@ -169,8 +162,6 @@ await test("buildBlockingRules unions active permanent & timed groups, skips off
   assertEqual(buildBlockingRules(pausedState, now), []);
 });
 
-// --- challenge.js tests ---
-
 await test("challenge timing validation and timer bounds", () => {
   assertEqual(clampWaitSeconds(1), 5);
   assertEqual(clampWaitSeconds(999), 120);
@@ -181,23 +172,21 @@ await test("challenge timing validation and timer bounds", () => {
   assertEqual(getRequiredWaitSeconds("reset_pin", { waitSeconds: 10 }), PIN_RESET_WAIT_SECONDS);
   assertEqual(getRequiredWaitSeconds("deactivate_group", { waitSeconds: 25 }), 25);
 
-  const start = 10_000;
-  const rec = createChallengeRecord({
+  const startedAt = 10_000;
+  const challenge = createChallengeRecord({
     id: "test-1",
     action: "deactivate_group",
     groupId: "study",
     requiredWaitSeconds: 20,
-    now: start
+    now: startedAt
   });
 
-  assertEqual(validateChallengeTiming(rec, start + 5_000).reason, "TOO_FAST");
-  assertEqual(validateChallengeTiming(rec, start + 19_600).ok, true);
-  assertEqual(validateChallengeTiming(rec, start + 20 * 60 * 1000).reason, "EXPIRED");
-  assertEqual(isSettingsSessionActive(start + 1000, start), true);
-  assertEqual(isSettingsSessionActive(start - 1000, start), false);
+  assertEqual(validateChallengeTiming(challenge, startedAt + 5_000).reason, "TOO_FAST");
+  assertEqual(validateChallengeTiming(challenge, startedAt + 19_600).ok, true);
+  assertEqual(validateChallengeTiming(challenge, startedAt + 20 * 60 * 1000).reason, "EXPIRED");
+  assertEqual(isSettingsSessionActive(startedAt + 1000, startedAt), true);
+  assertEqual(isSettingsSessionActive(startedAt - 1000, startedAt), false);
 });
-
-// --- storage.js migration & sanitization tests ---
 
 await test("sanitizeState migrates legacy blockedDomains and expires timed groups", () => {
   const now = 5_000_000;
@@ -231,22 +220,32 @@ await test("sanitizeState migrates legacy blockedDomains and expires timed group
   assertEqual(withTimers.groups[0].blockedUntil, null);
   assertEqual(withTimers.groups[1].mode, "timer");
 
-  const pub = toPublicState(migrated);
-  assertEqual(pub.settings.hasPin, true);
-  assertEqual(pub.settings.pinHash, undefined);
-  assertEqual(pub.settings.pinSalt, undefined);
+  const publicState = toPublicState(migrated);
+  assertEqual(publicState.settings.hasPin, true);
+  assertEqual(publicState.settings.pinHash, undefined);
+  assertEqual(publicState.settings.pinSalt, undefined);
 });
 
-const passed = results.filter((r) => r.ok).length;
-const failed = results.filter((r) => !r.ok).length;
+await test("formatRemainingTime formats seconds, minutes, and hours", () => {
+  const now = 1_000_000;
+  assertEqual(formatRemainingTime(now + 42_000, now), "42s");
+  assertEqual(formatRemainingTime(now + 5 * 60_000, now), "5 min");
+  assertEqual(formatRemainingTime(now + 120 * 60_000, now), "2h");
+  assertEqual(formatRemainingTime(now + 115 * 60_000, now), "1h 55m");
+});
+
+const passed = results.filter((entry) => entry.ok).length;
+const failed = results.filter((entry) => !entry.ok).length;
 
 const lines = [
   `FocusGuard Test Suite: ${passed} passed, ${failed} failed`,
-  ...results.map((r) => (r.ok ? `PASS: ${r.name}` : `FAIL: ${r.name}\n  ${r.error}`))
+  ...results.map((entry) =>
+    entry.ok ? `PASS: ${entry.name}` : `FAIL: ${entry.name}\n  ${entry.error}`
+  )
 ];
 
-const out = document.getElementById("test-output");
-out.textContent = lines.join("\n");
+const outputEl = document.getElementById("test-output");
+outputEl.textContent = lines.join("\n");
 document.body.dataset.testStatus = failed === 0 ? "PASS" : "FAIL";
 
 if (new URLSearchParams(window.location.search).get("report") === "1") {
