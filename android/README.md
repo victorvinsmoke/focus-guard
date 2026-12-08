@@ -1,6 +1,6 @@
 # FocusGuard para Android
 
-App nativa en **Kotlin + Jetpack Compose** (Android 8.0+ / API 26–36) para bloquear **apps instaladas** y **páginas web** durante tus sesiones de estudio, con grupos independientes, temporizadores y doble filtro (cuenta atrás activa + PIN personal).
+App nativa en **Kotlin + Jetpack Compose** (Android 8.0+ / API 26–36) para bloquear **apps instaladas** y **páginas web** durante tus sesiones de estudio, con grupos independientes, temporizadores, **límites diarios individuales por app o web** (máx. **5 minutos extra** pasando los filtros al agotar la cuota) y doble filtro (cuenta atrás activa + PIN personal).
 
 <table>
   <tr>
@@ -25,7 +25,7 @@ App nativa en **Kotlin + Jetpack Compose** (Android 8.0+ / API 26–36) para blo
 
 ### Opción A: Instalar el APK directamente (recomendado)
 
-1. Desde tu teléfono Android, abre [**GitHub Releases**](https://github.com/victorvinsmoke/focus-guard/releases/latest) y descarga `FocusGuard-android-v1.0.0-debug.apk`.
+1. Desde tu teléfono Android, abre [**GitHub Releases**](https://github.com/victorvinsmoke/focus-guard/releases/latest) y descarga `FocusGuard-android-v1.1.0-debug.apk`.
 2. Toca el archivo descargado y autoriza la instalación desde tu navegador/gestor de archivos si Android lo solicita.
 3. Abre **FocusGuard** y pulsa **Abrir Ajustes de Accesibilidad**.
 4. Busca **FocusGuard — Bloqueador de estudio** y actívalo.

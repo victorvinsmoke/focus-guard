@@ -14,8 +14,8 @@ import org.json.JSONObject
 import java.util.UUID
 
 /**
- * Singleton local store backed by MODE_PRIVATE SharedPreferences (no network, no cloud backup).
- * Keeps an in-memory StateFlow so FocusAccessibilityService checks rules with zero disk I/O.
+ * Local store backed by MODE_PRIVATE SharedPreferences (zero network, zero cloud backup).
+ * Maintains an in-memory StateFlow so FocusAccessibilityService reads rules with zero disk I/O.
  */
 object StateStore {
     private const val PREFS_NAME = "focus_guard_state_v1"
@@ -25,6 +25,8 @@ object StateStore {
     private var prefs: SharedPreferences? = null
     private val _state = MutableStateFlow(FocusState())
     val state: StateFlow<FocusState> = _state.asStateFlow()
+
+    enum class LimitUpdateStatus { APPLIED, REQUIRES_CHALLENGE, INVALID }
 
     fun init(context: Context) {
         if (prefs != null) return
@@ -181,6 +183,102 @@ object StateStore {
         }
     }
 
+    fun setAppDailyLimit(packageName: String, limitMinutes: Int): LimitUpdateStatus {
+        if (packageName.isBlank() || limitMinutes !in FocusState.MIN_DAILY_LIMIT_MINUTES..FocusState.MAX_DAILY_LIMIT_MINUTES) {
+            return LimitUpdateStatus.INVALID
+        }
+        val existing = currentState().appDailyLimits[packageName]
+        if (existing != null && limitMinutes > existing) {
+            return LimitUpdateStatus.REQUIRES_CHALLENGE
+        }
+        update { current ->
+            current.copy(appDailyLimits = current.appDailyLimits + (packageName to limitMinutes))
+        }
+        return LimitUpdateStatus.APPLIED
+    }
+
+    fun setAppDailyLimitAfterChallenge(packageName: String, limitMinutes: Int) {
+        val clamped = limitMinutes.coerceIn(
+            FocusState.MIN_DAILY_LIMIT_MINUTES,
+            FocusState.MAX_DAILY_LIMIT_MINUTES
+        )
+        update { current ->
+            current.copy(appDailyLimits = current.appDailyLimits + (packageName to clamped))
+        }
+    }
+
+    fun removeAppDailyLimit(packageName: String) {
+        update { current ->
+            current.copy(
+                appDailyLimits = current.appDailyLimits - packageName,
+                appDailyUsageMs = current.appDailyUsageMs - packageName
+            )
+        }
+    }
+
+    fun setDomainDailyLimit(rawDomain: String, limitMinutes: Int): Pair<LimitUpdateStatus, String?> {
+        val normalized = DomainMatcher.normalizeDomain(rawDomain)
+            ?: return LimitUpdateStatus.INVALID to null
+        if (limitMinutes !in FocusState.MIN_DAILY_LIMIT_MINUTES..FocusState.MAX_DAILY_LIMIT_MINUTES) {
+            return LimitUpdateStatus.INVALID to normalized
+        }
+        val existing = currentState().domainDailyLimits[normalized]
+        if (existing != null && limitMinutes > existing) {
+            return LimitUpdateStatus.REQUIRES_CHALLENGE to normalized
+        }
+        update { current ->
+            current.copy(domainDailyLimits = current.domainDailyLimits + (normalized to limitMinutes))
+        }
+        return LimitUpdateStatus.APPLIED to normalized
+    }
+
+    fun setDomainDailyLimitAfterChallenge(domain: String, limitMinutes: Int) {
+        val clamped = limitMinutes.coerceIn(
+            FocusState.MIN_DAILY_LIMIT_MINUTES,
+            FocusState.MAX_DAILY_LIMIT_MINUTES
+        )
+        update { current ->
+            current.copy(domainDailyLimits = current.domainDailyLimits + (domain to clamped))
+        }
+    }
+
+    fun removeDomainDailyLimit(domain: String) {
+        update { current ->
+            current.copy(
+                domainDailyLimits = current.domainDailyLimits - domain,
+                domainDailyUsageMs = current.domainDailyUsageMs - domain
+            )
+        }
+    }
+
+    fun recordAppUsage(packageName: String, deltaMs: Long) {
+        if (deltaMs <= 0L) return
+        val cappedDelta = deltaMs.coerceAtMost(2 * 60 * 60_000L)
+        update { current ->
+            if (packageName !in current.appDailyLimits) return@update current
+            val today = BlockEngine.localDateKey()
+            val prev = if (current.usageDateKey == today) current.appDailyUsageMs[packageName] ?: 0L else 0L
+            current.copy(
+                usageDateKey = today,
+                appDailyUsageMs = current.appDailyUsageMs + (packageName to (prev + cappedDelta))
+            )
+        }
+    }
+
+    fun recordDomainUsage(domain: String, deltaMs: Long) {
+        if (deltaMs <= 0L) return
+        val cappedDelta = deltaMs.coerceAtMost(2 * 60 * 60_000L)
+        update { current ->
+            if (domain !in current.domainDailyLimits) return@update current
+            val today = BlockEngine.localDateKey()
+            val prev = if (current.usageDateKey == today) current.domainDailyUsageMs[domain] ?: 0L else 0L
+            current.copy(
+                usageDateKey = today,
+                domainDailyUsageMs = current.domainDailyUsageMs + (domain to (prev + cappedDelta))
+            )
+        }
+    }
+
     fun grantTemporaryAppUnlock(packageName: String, durationMinutes: Int) {
         val expiresAt = System.currentTimeMillis() + durationMinutes * 60_000L
         update { current ->
@@ -252,6 +350,11 @@ object StateStore {
             groupsArray.put(gObj)
         }
         root.put("groups", groupsArray)
+        root.put("appDailyLimits", JSONObject(state.appDailyLimits))
+        root.put("domainDailyLimits", JSONObject(state.domainDailyLimits))
+        root.put("usageDateKey", state.usageDateKey)
+        root.put("appDailyUsageMs", JSONObject(state.appDailyUsageMs))
+        root.put("domainDailyUsageMs", JSONObject(state.domainDailyUsageMs))
         root.put("appUnlocks", JSONObject(state.appUnlocks))
         root.put("domainUnlocks", JSONObject(state.domainUnlocks))
         if (state.pausedUntilMs != null) root.put("pausedUntilMs", state.pausedUntilMs)
@@ -314,8 +417,25 @@ object StateStore {
             return map
         }
 
+        fun parseIntMap(obj: JSONObject?): Map<String, Int> {
+            if (obj == null) return emptyMap()
+            val map = LinkedHashMap<String, Int>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val value = obj.optInt(key, 0)
+                if (value > 0) map[key] = value
+            }
+            return map
+        }
+
         return FocusState(
             groups = groups,
+            appDailyLimits = parseIntMap(root.optJSONObject("appDailyLimits")),
+            domainDailyLimits = parseIntMap(root.optJSONObject("domainDailyLimits")),
+            usageDateKey = root.optString("usageDateKey", ""),
+            appDailyUsageMs = parseLongMap(root.optJSONObject("appDailyUsageMs")),
+            domainDailyUsageMs = parseLongMap(root.optJSONObject("domainDailyUsageMs")),
             appUnlocks = parseLongMap(root.optJSONObject("appUnlocks")),
             domainUnlocks = parseLongMap(root.optJSONObject("domainUnlocks")),
             pausedUntilMs = if (root.has("pausedUntilMs")) root.optLong("pausedUntilMs") else null,

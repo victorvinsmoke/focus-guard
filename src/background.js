@@ -1,5 +1,6 @@
 import {
   ALLOWED_PAUSE_DURATIONS,
+  ALLOWED_QUOTA_EXTRA_DURATIONS,
   ALLOWED_UNLOCK_DURATIONS,
   CHALLENGE_ACTIONS,
   MAX_GROUP_TIMER_MINUTES,
@@ -8,6 +9,7 @@ import {
   createChallengeRecord,
   getRequiredWaitSeconds,
   isSettingsSessionActive,
+  parseDailyLimitMinutes,
   parseGroupTimerMinutes,
   validateChallengeTiming
 } from "./lib/challenge.js";
@@ -15,16 +17,20 @@ import { hashPin, validatePinFormat, verifyPin } from "./lib/crypto.js";
 import { findMatchingBlockedDomain, normalizeDomain } from "./lib/domain.js";
 import {
   buildBlockingRules,
-  getActiveGroupDomains,
   getActiveGroupsForDomain,
+  getAllEnforcedBlockedDomains,
+  getDomainUsedTodayMs,
+  getRemainingDailyQuotaMs,
   isBlockerPaused,
   isDomainActivelyBlocked,
+  isDomainQuotaExhausted,
   isGroupActive
 } from "./lib/rules.js";
 import {
   DEFAULT_GROUP_ID,
   clearTabTargetUrl,
   deleteChallenge,
+  getActiveQuotaSession,
   getChallenge,
   getSettingsSessionUntil,
   getState,
@@ -32,18 +38,23 @@ import {
   sanitizeGroupName,
   saveChallenge,
   saveState,
+  setActiveQuotaSession,
   setSettingsSessionUntil,
   setTabTargetUrl,
   toPublicState,
   updateState
 } from "./lib/storage.js";
+import { getLocalDateKey, getNextLocalMidnightMs } from "./lib/time.js";
 
 const ALARM_UNLOCK_PREFIX = "unlock:";
 const ALARM_GROUP_PREFIX = "group:";
+const ALARM_QUOTA_PREFIX = "quota:";
 const ALARM_PAUSE_GLOBAL = "pause:global";
+const ALARM_MIDNIGHT_RESET = "midnight:reset";
 
-// Serialize DNR rule replacements to avoid duplicate-ID errors on concurrent updates.
+// Serialize DNR rule replacements and quota session flushes to prevent concurrent race conditions.
 let syncQueue = Promise.resolve();
+let quotaQueue = Promise.resolve();
 
 function buildBlockedPageUrl(domain, targetUrl = null) {
   const baseUrl = chrome.runtime.getURL("src/ui/blocked.html");
@@ -74,9 +85,14 @@ async function syncAlarms(state, now = Date.now()) {
     }
   }
 
+  if (Object.keys(state.dailyLimits || {}).length > 0) {
+    desiredAlarms.set(ALARM_MIDNIGHT_RESET, getNextLocalMidnightMs(now));
+  }
+
   for (const alarm of existingAlarms) {
     const isManaged =
       alarm.name === ALARM_PAUSE_GLOBAL ||
+      alarm.name === ALARM_MIDNIGHT_RESET ||
       alarm.name.startsWith(ALARM_UNLOCK_PREFIX) ||
       alarm.name.startsWith(ALARM_GROUP_PREFIX);
     if (isManaged && !desiredAlarms.has(alarm.name)) {
@@ -119,13 +135,13 @@ async function syncBadge(state, now = Date.now()) {
 
 async function enforceBlockedTabs(state, now = Date.now()) {
   if (isBlockerPaused(state, now)) return;
-  const activeDomains = getActiveGroupDomains(state, now);
-  if (activeDomains.length === 0) return;
+  const enforcedDomains = getAllEnforcedBlockedDomains(state, now);
+  if (enforcedDomains.length === 0) return;
 
   const openTabs = await chrome.tabs.query({});
   for (const tab of openTabs) {
     if (!tab.id || !tab.url) continue;
-    const matchedDomain = findMatchingBlockedDomain(tab.url, activeDomains);
+    const matchedDomain = findMatchingBlockedDomain(tab.url, enforcedDomains);
     if (matchedDomain && isDomainActivelyBlocked(matchedDomain, state, now)) {
       await setTabTargetUrl(tab.id, tab.url);
       try {
@@ -162,47 +178,154 @@ function syncAll({ enforceTabs = false } = {}) {
   return syncQueue;
 }
 
+async function clearQuotaAlarms() {
+  const alarms = await chrome.alarms.getAll();
+  for (const alarm of alarms) {
+    if (alarm.name.startsWith(ALARM_QUOTA_PREFIX)) {
+      await chrome.alarms.clear(alarm.name);
+    }
+  }
+}
+
+async function flushQuotaSessionInternal(now = Date.now()) {
+  const session = await getActiveQuotaSession();
+  if (!session) return { flushed: false, exhaustedDomain: null };
+
+  await setActiveQuotaSession(null);
+  await clearQuotaAlarms();
+
+  // Only credit usage belonging to the current calendar day to avoid midnight rollover drift.
+  if (getLocalDateKey(session.startedAt) !== getLocalDateKey(now)) {
+    return { flushed: false, exhaustedDomain: null };
+  }
+
+  const deltaMs = Math.max(0, Math.min(now - session.startedAt, 2 * 60 * 60 * 1000));
+  if (deltaMs === 0) return { flushed: false, exhaustedDomain: null };
+
+  let becameExhausted = false;
+  await updateState((current) => {
+    if (!(session.domain in current.dailyLimits)) return current;
+    const prevUsed = getDomainUsedTodayMs(session.domain, current, now);
+    const nextUsed = prevUsed + deltaMs;
+    const limitMs = current.dailyLimits[session.domain] * 60_000;
+    if (prevUsed < limitMs && nextUsed >= limitMs) {
+      becameExhausted = true;
+    }
+    return {
+      ...current,
+      dailyUsage: {
+        date: getLocalDateKey(now),
+        domains: {
+          ...current.dailyUsage.domains,
+          [session.domain]: nextUsed
+        }
+      }
+    };
+  });
+
+  if (becameExhausted) {
+    await syncAll({ enforceTabs: true });
+  }
+  return { flushed: true, exhaustedDomain: becameExhausted ? session.domain : null };
+}
+
+function trackFocusedTabForQuota() {
+  const runTrack = async () => {
+    const now = Date.now();
+    await flushQuotaSessionInternal(now);
+
+    const state = await getState(now);
+    const limitedDomains = Object.keys(state.dailyLimits || {});
+    if (limitedDomains.length === 0 || isBlockerPaused(state, now)) return;
+
+    if (!chrome.windows?.getLastFocused) return;
+    let focusedWindow;
+    try {
+      focusedWindow = await chrome.windows.getLastFocused({ populate: true });
+    } catch {
+      return;
+    }
+    if (!focusedWindow?.focused || !Array.isArray(focusedWindow.tabs)) return;
+
+    const activeTab = focusedWindow.tabs.find((tab) => tab.active);
+    if (!activeTab?.url) return;
+
+    const matchedDomain = findMatchingBlockedDomain(activeTab.url, limitedDomains);
+    if (!matchedDomain) return;
+    if (isDomainActivelyBlocked(matchedDomain, state, now)) return;
+
+    const remainingMs = getRemainingDailyQuotaMs(matchedDomain, state, now);
+    if (remainingMs === null || remainingMs <= 0) return;
+
+    await setActiveQuotaSession({ domain: matchedDomain, startedAt: now });
+    await chrome.alarms.create(`${ALARM_QUOTA_PREFIX}${matchedDomain}`, {
+      when: now + remainingMs
+    });
+  };
+
+  quotaQueue = quotaQueue.then(runTrack, runTrack);
+  return quotaQueue;
+}
+
 chrome.runtime.onInstalled.addListener(() => {
-  syncAll({ enforceTabs: true });
+  syncAll({ enforceTabs: true }).then(() => trackFocusedTabForQuota());
 });
 
 chrome.runtime.onStartup.addListener(() => {
-  syncAll({ enforceTabs: true });
+  syncAll({ enforceTabs: true }).then(() => trackFocusedTabForQuota());
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === ALARM_PAUSE_GLOBAL || alarm.name.startsWith(ALARM_UNLOCK_PREFIX)) {
-    syncAll({ enforceTabs: true });
-  } else if (alarm.name.startsWith(ALARM_GROUP_PREFIX)) {
-    syncAll({ enforceTabs: false });
+    syncAll({ enforceTabs: true }).then(() => trackFocusedTabForQuota());
+  } else if (alarm.name.startsWith(ALARM_GROUP_PREFIX) || alarm.name === ALARM_MIDNIGHT_RESET) {
+    syncAll({ enforceTabs: false }).then(() => trackFocusedTabForQuota());
+  } else if (alarm.name.startsWith(ALARM_QUOTA_PREFIX)) {
+    quotaQueue = quotaQueue.then(async () => {
+      await flushQuotaSessionInternal(Date.now());
+      await syncAll({ enforceTabs: true });
+    });
   }
 });
 
-// Fallback for SPA route transitions that bypass main_frame DNR redirects.
-chrome.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
-  if (!changeInfo.url || !/^https?:\/\//i.test(changeInfo.url)) return;
+chrome.tabs.onActivated.addListener(() => {
+  trackFocusedTabForQuota();
+});
 
-  const now = Date.now();
-  const state = await getState(now);
-  const matchedDomain = findMatchingBlockedDomain(
-    changeInfo.url,
-    getActiveGroupDomains(state, now)
-  );
-  if (matchedDomain && isDomainActivelyBlocked(matchedDomain, state, now)) {
-    await setTabTargetUrl(tabId, changeInfo.url);
-    try {
-      await chrome.tabs.update(tabId, {
-        url: buildBlockedPageUrl(matchedDomain, changeInfo.url)
-      });
-    } catch {
-      // Tab closed or already redirected.
+// Fallback for SPA route transitions + quota tracking on URL changes.
+chrome.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
+  if (changeInfo.url && /^https?:\/\//i.test(changeInfo.url)) {
+    const now = Date.now();
+    const state = await getState(now);
+    const matchedDomain = findMatchingBlockedDomain(
+      changeInfo.url,
+      getAllEnforcedBlockedDomains(state, now)
+    );
+    if (matchedDomain && isDomainActivelyBlocked(matchedDomain, state, now)) {
+      await setTabTargetUrl(tabId, changeInfo.url);
+      try {
+        await chrome.tabs.update(tabId, {
+          url: buildBlockedPageUrl(matchedDomain, changeInfo.url)
+        });
+      } catch {
+        // Tab closed or already redirected.
+      }
+      return;
     }
+    trackFocusedTabForQuota();
   }
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   clearTabTargetUrl(tabId);
+  trackFocusedTabForQuota();
 });
+
+if (chrome.windows?.onFocusChanged) {
+  chrome.windows.onFocusChanged.addListener(() => {
+    trackFocusedTabForQuota();
+  });
+}
 
 async function handleMessage(message, sender) {
   const type = message?.type;
@@ -210,14 +333,51 @@ async function handleMessage(message, sender) {
 
   switch (type) {
     case "GET_STATE": {
-      const state = await getState(now);
+      await quotaQueue.then(() => flushQuotaSessionInternal(Date.now()));
+      const freshNow = Date.now();
+      const state = await getState(freshNow);
       const settingsSessionUntil = await getSettingsSessionUntil();
+      trackFocusedTabForQuota();
       return {
         ok: true,
         state: toPublicState(state),
         settingsSessionUntil,
-        settingsSessionActive: isSettingsSessionActive(settingsSessionUntil, now)
+        settingsSessionActive: isSettingsSessionActive(settingsSessionUntil, freshNow)
       };
+    }
+
+    case "SET_DAILY_LIMIT": {
+      const domain = normalizeDomain(message.domain);
+      if (!domain) {
+        return { ok: false, error: "Introduce un dominio válido (ej. youtube.com)." };
+      }
+      const minutes = parseDailyLimitMinutes(message.limitMinutes);
+      if (!minutes) {
+        return { ok: false, error: "El límite diario debe estar entre 1 y 720 minutos." };
+      }
+
+      const current = await getState(now);
+      const existingLimit = current.dailyLimits[domain];
+      if (existingLimit !== undefined && minutes > existingLimit) {
+        return {
+          ok: false,
+          code: "LIMIT_PROTECTED",
+          error:
+            "Aumentar un límite diario ya configurado requiere superar los filtros de seguridad."
+        };
+      }
+
+      const nextState = await updateState((state) => ({
+        ...state,
+        dailyLimits: {
+          ...state.dailyLimits,
+          [domain]: minutes
+        }
+      }));
+
+      await syncAll({ enforceTabs: true });
+      trackFocusedTabForQuota();
+      return { ok: true, domain, limitMinutes: minutes, state: toPublicState(nextState) };
     }
 
     case "CREATE_GROUP": {
@@ -483,6 +643,17 @@ async function handleMessage(message, sender) {
           ...group,
           domains: [...group.domains]
         }));
+        const dailyLimits = { ...current.dailyLimits };
+
+        if (message.dailyLimits && typeof message.dailyLimits === "object") {
+          for (const [rawDomain, rawMinutes] of Object.entries(message.dailyLimits)) {
+            const norm = normalizeDomain(rawDomain);
+            const mins = parseDailyLimitMinutes(rawMinutes);
+            if (norm && mins && (!(norm in dailyLimits) || mins < dailyLimits[norm])) {
+              dailyLimits[norm] = mins;
+            }
+          }
+        }
 
         if (Array.isArray(message.groups)) {
           for (const importedGroup of message.groups) {
@@ -539,10 +710,11 @@ async function handleMessage(message, sender) {
           targetGroup.domains = Array.from(domainSet);
         }
 
-        return { ...current, groups };
+        return { ...current, groups, dailyLimits };
       });
 
       await syncAll({ enforceTabs: true });
+      trackFocusedTabForQuota();
       return { ok: true, addedCount, addedGroups, state: toPublicState(nextState) };
     }
 
@@ -566,6 +738,7 @@ async function handleMessage(message, sender) {
         pausedUntil: null
       }));
       await syncAll({ enforceTabs: true });
+      trackFocusedTabForQuota();
       return { ok: true, state: toPublicState(nextState) };
     }
 
@@ -645,6 +818,8 @@ async function handleMessage(message, sender) {
       const domain = message.domain ? normalizeDomain(message.domain) : null;
       const groupId =
         typeof message.groupId === "string" && message.groupId ? message.groupId : null;
+      const limitMinutes =
+        message.limitMinutes !== undefined ? parseDailyLimitMinutes(message.limitMinutes) : null;
       const state = await getState(now);
 
       const challenge = createChallengeRecord({
@@ -652,6 +827,7 @@ async function handleMessage(message, sender) {
         action,
         domain,
         groupId,
+        limitMinutes,
         requiredWaitSeconds: getRequiredWaitSeconds(action, state.settings),
         now
       });
@@ -663,6 +839,7 @@ async function handleMessage(message, sender) {
         ? state.groups.find((group) => group.id === groupId) || null
         : null;
       const blockingGroups = domain ? getActiveGroupsForDomain(domain, state, now) : [];
+      const quotaExhausted = domain ? isDomainQuotaExhausted(domain, state, now) : false;
 
       return {
         ok: true,
@@ -672,6 +849,8 @@ async function handleMessage(message, sender) {
         groupId: challenge.groupId,
         group: targetGroup,
         blockingGroups,
+        quotaExhausted,
+        dailyLimitMinutes: domain ? state.dailyLimits[domain] || null : null,
         requiredWaitSeconds: challenge.requiredWaitSeconds,
         hasPin: Boolean(state.settings.pinHash && state.settings.pinSalt),
         targetUrl: tabTargetUrl,
@@ -740,9 +919,18 @@ async function handleMessage(message, sender) {
         if (!challenge.domain) {
           return { ok: false, error: "Falta el dominio a desbloquear." };
         }
+        const quotaExhausted = isDomainQuotaExhausted(challenge.domain, state, now);
+        const allowedDurations = quotaExhausted
+          ? ALLOWED_QUOTA_EXTRA_DURATIONS
+          : ALLOWED_UNLOCK_DURATIONS;
         const unlockMinutes = Number.parseInt(message.durationMinutes, 10);
-        if (!ALLOWED_UNLOCK_DURATIONS.includes(unlockMinutes)) {
-          return { ok: false, error: "Duración de desbloqueo no válida." };
+        if (!allowedDurations.includes(unlockMinutes)) {
+          return {
+            ok: false,
+            error: quotaExhausted
+              ? "Con el límite diario agotado solo puedes pedir un máximo de 5 minutos extra."
+              : "Duración de desbloqueo no válida."
+          };
         }
 
         await updateState((current) => ({
@@ -779,6 +967,30 @@ async function handleMessage(message, sender) {
           })
         }));
         await syncAll({ enforceTabs: false });
+      } else if (challenge.action === "remove_limit") {
+        if (!challenge.domain) {
+          return { ok: false, error: "Falta el dominio del límite a quitar." };
+        }
+        await updateState((current) => {
+          const dailyLimits = { ...current.dailyLimits };
+          delete dailyLimits[challenge.domain];
+          return { ...current, dailyLimits };
+        });
+        await syncAll({ enforceTabs: false });
+        trackFocusedTabForQuota();
+      } else if (challenge.action === "increase_limit") {
+        if (!challenge.domain || !challenge.limitMinutes) {
+          return { ok: false, error: "Faltan los datos del nuevo límite diario." };
+        }
+        await updateState((current) => ({
+          ...current,
+          dailyLimits: {
+            ...current.dailyLimits,
+            [challenge.domain]: challenge.limitMinutes
+          }
+        }));
+        await syncAll({ enforceTabs: false });
+        trackFocusedTabForQuota();
       } else if (challenge.action === "deactivate_group") {
         if (!challenge.groupId) {
           return { ok: false, error: "Falta el grupo a desactivar." };

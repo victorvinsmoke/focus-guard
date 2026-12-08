@@ -1,11 +1,17 @@
 import {
   ALLOWED_PAUSE_DURATIONS,
+  ALLOWED_QUOTA_EXTRA_DURATIONS,
   ALLOWED_UNLOCK_DURATIONS,
   DEFAULT_WAIT_SECONDS,
-  PIN_RESET_WAIT_SECONDS
+  PIN_RESET_WAIT_SECONDS,
+  parseDailyLimitMinutes
 } from "../lib/challenge.js";
 import { normalizeDomain } from "../lib/domain.js";
-import { getActiveGroupsForDomain, isGroupActive } from "../lib/rules.js";
+import {
+  getActiveGroupsForDomain,
+  isDomainQuotaExhausted,
+  isGroupActive
+} from "../lib/rules.js";
 import { formatRemainingTime } from "../lib/time.js";
 
 const RING_CIRCUMFERENCE = 2 * Math.PI * 68;
@@ -14,6 +20,7 @@ const queryParams = new URLSearchParams(window.location.search);
 const action = queryParams.get("action") || "unlock";
 const domain = normalizeDomain(queryParams.get("domain") || "");
 const groupId = queryParams.get("groupId") || null;
+const requestedLimitMinutes = parseDailyLimitMinutes(queryParams.get("limitMinutes"));
 let targetUrl = queryParams.get("target") || null;
 
 const actionBadge = document.getElementById("action-badge");
@@ -70,6 +77,8 @@ let hasPin = false;
 let challengeId = null;
 let verifiedPin = "";
 let targetGroup = null;
+let quotaExhausted = false;
+let currentDailyLimitMinutes = null;
 let selectedDuration =
   action === "pause" ? ALLOWED_PAUSE_DURATIONS[0] : ALLOWED_UNLOCK_DURATIONS[0];
 
@@ -117,14 +126,19 @@ function updateStepper(activeStep) {
   });
 }
 
-function renderGroupBadges(groups) {
+function renderContextBadges(groups, showQuotaBadge) {
   groupContextRow.textContent = "";
-  if (!groups || groups.length === 0) {
-    groupContextRow.classList.add("hidden");
-    return;
-  }
+  const badges = [];
   const now = Date.now();
-  for (const group of groups) {
+
+  if (showQuotaBadge && currentDailyLimitMinutes) {
+    const quotaBadge = document.createElement("span");
+    quotaBadge.className = "badge badge-amber";
+    quotaBadge.textContent = `Límite diario agotado (${currentDailyLimitMinutes} min/día)`;
+    badges.push(quotaBadge);
+  }
+
+  for (const group of groups || []) {
     const badge = document.createElement("span");
     if (group.mode === "timer" && group.blockedUntil && group.blockedUntil > now) {
       badge.className = "badge badge-cyan";
@@ -136,8 +150,14 @@ function renderGroupBadges(groups) {
       badge.className = "badge badge-muted";
       badge.textContent = `Grupo «${group.name}»`;
     }
-    groupContextRow.appendChild(badge);
+    badges.push(badge);
   }
+
+  if (badges.length === 0) {
+    groupContextRow.classList.add("hidden");
+    return;
+  }
+  badges.forEach((badge) => groupContextRow.appendChild(badge));
   groupContextRow.classList.remove("hidden");
 }
 
@@ -167,6 +187,35 @@ function configureCopy() {
       confirmDescription.classList.remove("hidden");
       completeBtn.textContent = `Quitar ${domain || "sitio"}`;
       completeBtn.className = "btn btn-danger btn-lg btn-block";
+      break;
+
+    case "remove_limit":
+      document.title = `FocusGuard — Quitar límite de ${domain || "sitio"}`;
+      actionBadge.textContent = "Límite diario";
+      actionBadge.className = "badge badge-amber";
+      pageTitle.textContent = `¿Quitar el límite diario de ${domain || "este sitio"}?`;
+      pageSubtitle.textContent =
+        "Supera los filtros para eliminar el límite de uso diario configurado.";
+      startChallengeBtn.textContent = "Iniciar verificación";
+      step3Label.textContent = "Eliminar";
+      confirmDescription.textContent = `${domain} dejará de tener un límite diario de tiempo.`;
+      confirmDescription.classList.remove("hidden");
+      completeBtn.textContent = "Quitar límite diario";
+      completeBtn.className = "btn btn-danger btn-lg btn-block";
+      break;
+
+    case "increase_limit":
+      document.title = `FocusGuard — Ampliar límite de ${domain || "sitio"}`;
+      actionBadge.textContent = "Límite diario";
+      actionBadge.className = "badge badge-amber";
+      pageTitle.textContent = `¿Subir el límite de ${domain || "este sitio"} a ${requestedLimitMinutes || ""} min/día?`;
+      pageSubtitle.textContent =
+        "Aumentar un límite diario exige superar los filtros de seguridad.";
+      startChallengeBtn.textContent = "Iniciar verificación";
+      step3Label.textContent = "Ampliar";
+      confirmDescription.textContent = `El nuevo límite diario de ${domain} será de ${requestedLimitMinutes} minutos.`;
+      confirmDescription.classList.remove("hidden");
+      completeBtn.textContent = `Subir a ${requestedLimitMinutes} min/día`;
       break;
 
     case "deactivate_group":
@@ -207,12 +256,12 @@ function configureCopy() {
       actionBadge.className = "badge badge-amber";
       pageTitle.textContent = "¿Pausar todo FocusGuard temporalmente?";
       pageSubtitle.textContent =
-        "Supera los filtros para pausar temporalmente todos los grupos activos.";
+        "Supera los filtros para pausar temporalmente todos los grupos y límites activos.";
       startChallengeBtn.textContent = "Iniciar verificación para pausar";
       step3Label.textContent = "Duración";
       durationLabel.textContent = "Elige cuánto tiempo pausar el bloqueador";
       durationNote.textContent =
-        "Al finalizar la pausa, FocusGuard reactivará automáticamente tus grupos.";
+        "Al finalizar la pausa, FocusGuard reactivará automáticamente tus grupos y límites.";
       completeBtn.textContent = "Pausar bloqueador";
       break;
 
@@ -249,19 +298,28 @@ function configureCopy() {
     case "unlock":
     default:
       document.title = `FocusGuard — ${domain || "Sitio bloqueado"}`;
-      actionBadge.textContent = "Sitio bloqueado";
-      actionBadge.className = "badge badge-indigo";
-      pageTitle.textContent = domain
-        ? `¿Seguro que quieres entrar a ${domain}?`
-        : "Este sitio está bloqueado";
-      pageSubtitle.textContent =
-        "Has bloqueado esta página para proteger tu estudio. Supera los filtros si necesitas un acceso breve.";
+      if (quotaExhausted) {
+        actionBadge.textContent = "Límite agotado";
+        actionBadge.className = "badge badge-amber";
+        pageTitle.textContent = `Has agotado tu tiempo diario en ${domain || "este sitio"}`;
+        pageSubtitle.textContent = `Ya has consumido tus ${currentDailyLimitMinutes || ""} minutos de hoy. Si necesitas entrar, solo puedes pedir un máximo de 5 minutos extra pasando los filtros.`;
+        durationLabel.textContent = "Tiempo extra máximo tras superar el límite diario";
+        completeBtn.textContent = "Desbloquear 5 min extra";
+      } else {
+        actionBadge.textContent = "Sitio bloqueado";
+        actionBadge.className = "badge badge-indigo";
+        pageTitle.textContent = domain
+          ? `¿Seguro que quieres entrar a ${domain}?`
+          : "Este sitio está bloqueado";
+        pageSubtitle.textContent =
+          "Has bloqueado esta página para proteger tu estudio. Supera los filtros si necesitas un acceso breve.";
+        durationLabel.textContent = "Elige cuánto tiempo quieres desbloquearlo";
+        completeBtn.textContent = "Desbloquear temporalmente";
+      }
       startChallengeBtn.textContent = "Iniciar filtros de desbloqueo";
       step3Label.textContent = "Acceso";
-      durationLabel.textContent = "Elige cuánto tiempo quieres desbloquearlo";
       durationNote.textContent =
         "Al terminar el tiempo, la pestaña volverá a bloquearse automáticamente.";
-      completeBtn.textContent = "Desbloquear temporalmente";
       break;
   }
 }
@@ -269,6 +327,10 @@ function configureCopy() {
 function renderDurationPicker(durationOptions) {
   durationSection.classList.remove("hidden");
   durationGrid.textContent = "";
+  durationGrid.style.gridTemplateColumns = `repeat(${durationOptions.length}, 1fr)`;
+  if (!durationOptions.includes(selectedDuration)) {
+    selectedDuration = durationOptions[0];
+  }
 
   for (const minutes of durationOptions) {
     const optionBtn = document.createElement("button");
@@ -282,7 +344,7 @@ function renderDurationPicker(durationOptions) {
 
     const unitSpan = document.createElement("span");
     unitSpan.className = "duration-unit";
-    unitSpan.textContent = "minutos";
+    unitSpan.textContent = quotaExhausted ? "min extra (máx.)" : "minutos";
 
     optionBtn.appendChild(valueSpan);
     optionBtn.appendChild(unitSpan);
@@ -310,7 +372,9 @@ function enterStep3() {
   step3PassedBanner.classList.toggle("hidden", missingPin);
 
   if (action === "unlock") {
-    renderDurationPicker(ALLOWED_UNLOCK_DURATIONS);
+    renderDurationPicker(
+      quotaExhausted ? ALLOWED_QUOTA_EXTRA_DURATIONS : ALLOWED_UNLOCK_DURATIONS
+    );
   } else if (action === "pause") {
     renderDurationPicker(ALLOWED_PAUSE_DURATIONS);
   }
@@ -318,7 +382,6 @@ function enterStep3() {
 
 function tickCountdown() {
   const now = performance.now();
-  // Cap per-tick delta so background tab throttling cannot credit idle wall time.
   const deltaMs = Math.min(250, Math.max(0, now - lastTickAt));
   lastTickAt = now;
 
@@ -369,7 +432,8 @@ async function startChallenge() {
     type: "START_CHALLENGE",
     action,
     domain,
-    groupId
+    groupId,
+    limitMinutes: requestedLimitMinutes
   });
 
   if (!response?.ok) {
@@ -382,6 +446,10 @@ async function startChallenge() {
   challengeId = response.challengeId;
   requiredWaitSeconds = response.requiredWaitSeconds;
   hasPin = Boolean(response.hasPin);
+  quotaExhausted = Boolean(response.quotaExhausted);
+  if (response.dailyLimitMinutes) {
+    currentDailyLimitMinutes = response.dailyLimitMinutes;
+  }
   if (!targetUrl && response.targetUrl) {
     targetUrl = response.targetUrl;
   }
@@ -494,6 +562,10 @@ completeBtn.addEventListener("click", async () => {
     doneMessage.textContent = targetGroup
       ? `Se ha eliminado ${domain} del grupo ${groupLabel}.`
       : `Se ha eliminado ${domain} de tu lista de bloqueo.`;
+  } else if (action === "remove_limit") {
+    doneMessage.textContent = `Se ha eliminado el límite diario de ${domain}.`;
+  } else if (action === "increase_limit") {
+    doneMessage.textContent = `Límite diario de ${domain} actualizado a ${requestedLimitMinutes} min/día.`;
   } else if (action === "deactivate_group") {
     doneMessage.textContent = `El grupo ${groupLabel} se ha desactivado.`;
   } else if (action === "delete_group") {
@@ -537,14 +609,22 @@ async function init() {
         step2Label.textContent = "Sin PIN";
       }
 
+      if (domain) {
+        currentDailyLimitMinutes = response.state.dailyLimits?.[domain] || null;
+        quotaExhausted = isDomainQuotaExhausted(domain, response.state);
+      }
+
       if (groupId) {
         targetGroup =
           (response.state.groups || []).find((group) => group.id === groupId) || null;
         if (targetGroup && isGroupActive(targetGroup)) {
-          renderGroupBadges([targetGroup]);
+          renderContextBadges([targetGroup], false);
         }
       } else if (action === "unlock" && domain) {
-        renderGroupBadges(getActiveGroupsForDomain(domain, response.state));
+        renderContextBadges(
+          getActiveGroupsForDomain(domain, response.state),
+          quotaExhausted
+        );
       }
     }
   } catch (err) {
@@ -553,11 +633,17 @@ async function init() {
 
   configureCopy();
 
-  if ((action === "unlock" || action === "remove") && !domain) {
+  if (
+    (action === "unlock" || action === "remove" || action === "remove_limit" || action === "increase_limit") &&
+    !domain
+  ) {
     showError("No se especificó ningún dominio válido en la dirección.");
     startChallengeBtn.disabled = true;
   } else if ((action === "deactivate_group" || action === "delete_group") && !groupId) {
     showError("No se especificó ningún grupo válido.");
+    startChallengeBtn.disabled = true;
+  } else if (action === "increase_limit" && !requestedLimitMinutes) {
+    showError("Duración de límite diario no válida.");
     startChallengeBtn.disabled = true;
   }
 }

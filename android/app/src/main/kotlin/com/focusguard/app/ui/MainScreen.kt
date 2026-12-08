@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -27,6 +26,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryTabRow
@@ -96,10 +96,11 @@ fun MainScreen(
     var settingsUnlockedUntilElapsed by remember { mutableLongStateOf(0L) }
     var pendingChallenge by remember { mutableStateOf<ProtectedAction?>(null) }
     var pickerGroup by remember { mutableStateOf<BlockGroup?>(null) }
+    var showAppLimitPicker by remember { mutableStateOf(false) }
+    var pendingLimitMinutesForApp by remember { mutableIntStateOf(30) }
     var showCreateGroupDialog by remember { mutableStateOf(false) }
     var feedbackMessage by remember { mutableStateOf<Pair<String, Color>?>(null) }
 
-    // Refresh countdown badges once per 15s while screen is visible (no work when backgrounded).
     LaunchedEffect(Unit) {
         while (true) {
             delay(15_000L)
@@ -111,6 +112,7 @@ fun MainScreen(
     val settingsUnlocked = SystemClock.elapsedRealtime() < settingsUnlockedUntilElapsed
     val isPaused = BlockEngine.isPaused(state, nowMs)
     val activeGroupCount = state.groups.count { BlockEngine.isGroupActive(it, nowMs) }
+    val totalDailyLimits = state.appDailyLimits.size + state.domainDailyLimits.size
 
     Scaffold(containerColor = SlateBg) { innerPadding ->
         Column(
@@ -118,7 +120,6 @@ fun MainScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            // Top bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -147,6 +148,10 @@ fun MainScreen(
                         if (activeGroupCount == 1) "1 grupo activo" else "$activeGroupCount activos",
                         EmeraldAccent
                     )
+                    totalDailyLimits > 0 -> StatusBadge(
+                        if (totalDailyLimits == 1) "1 límite" else "$totalDailyLimits límites",
+                        CyanAccent
+                    )
                     else -> StatusBadge("Inactivo", TextMuted)
                 }
             }
@@ -159,12 +164,17 @@ fun MainScreen(
                 Tab(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
-                    text = { Text("Grupos (${state.groups.size})") }
+                    text = { Text("Grupos (${state.groups.size})", fontSize = 12.5.sp) }
                 )
                 Tab(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
-                    text = { Text("Ajustes y seguridad") }
+                    text = { Text("Límites ($totalDailyLimits)", fontSize = 12.5.sp) }
+                )
+                Tab(
+                    selected = selectedTab == 2,
+                    onClick = { selectedTab = 2 },
+                    text = { Text("Ajustes", fontSize = 12.5.sp) }
                 )
             }
 
@@ -178,8 +188,8 @@ fun MainScreen(
                 }
             }
 
-            if (selectedTab == 0) {
-                GroupsTab(
+            when (selectedTab) {
+                0 -> GroupsTab(
                     state = state,
                     nowMs = nowMs,
                     isAccessibilityEnabled = isAccessibilityEnabled,
@@ -190,8 +200,18 @@ fun MainScreen(
                     onRequestChallenge = { pendingChallenge = it },
                     onFeedback = { msg, color -> feedbackMessage = msg to color }
                 )
-            } else {
-                SettingsTab(
+                1 -> DailyLimitsTab(
+                    state = state,
+                    nowMs = nowMs,
+                    appLabelsByPackage = appLabelsByPackage,
+                    onPickAppForLimit = { mins ->
+                        pendingLimitMinutesForApp = mins
+                        showAppLimitPicker = true
+                    },
+                    onRequestChallenge = { pendingChallenge = it },
+                    onFeedback = { msg, color -> feedbackMessage = msg to color }
+                )
+                else -> SettingsTab(
                     state = state,
                     isAccessibilityEnabled = isAccessibilityEnabled,
                     settingsUnlocked = settingsUnlocked,
@@ -229,6 +249,34 @@ fun MainScreen(
         )
     }
 
+    if (showAppLimitPicker) {
+        AppPickerDialog(
+            groupName = "Límite (${pendingLimitMinutesForApp} min/día)",
+            installedApps = installedApps,
+            alreadyBlocked = emptySet(),
+            onSelectApp = { app ->
+                when (StateStore.setAppDailyLimit(app.packageName, pendingLimitMinutesForApp)) {
+                    StateStore.LimitUpdateStatus.APPLIED -> {
+                        feedbackMessage =
+                            "${app.label} limitada a $pendingLimitMinutesForApp min/día." to EmeraldAccent
+                    }
+                    StateStore.LimitUpdateStatus.REQUIRES_CHALLENGE -> {
+                        pendingChallenge = ProtectedAction.IncreaseAppLimit(
+                            packageName = app.packageName,
+                            appLabel = app.label,
+                            newLimitMinutes = pendingLimitMinutesForApp
+                        )
+                    }
+                    StateStore.LimitUpdateStatus.INVALID -> {
+                        feedbackMessage = "Duración no válida (1–720 min)." to RoseDanger
+                    }
+                }
+                showAppLimitPicker = false
+            },
+            onDismiss = { showAppLimitPicker = false }
+        )
+    }
+
     pendingChallenge?.let { action ->
         ProtectedActionDialog(
             action = action,
@@ -252,6 +300,24 @@ fun MainScreen(
                         StateStore.removeDomainFromGroup(action.groupId, action.domain)
                         feedbackMessage = "${action.domain} eliminado de «${action.groupName}»." to EmeraldAccent
                     }
+                    is ProtectedAction.RemoveAppLimit -> {
+                        StateStore.removeAppDailyLimit(action.packageName)
+                        feedbackMessage = "Límite diario de ${action.appLabel} eliminado." to EmeraldAccent
+                    }
+                    is ProtectedAction.IncreaseAppLimit -> {
+                        StateStore.setAppDailyLimitAfterChallenge(action.packageName, action.newLimitMinutes)
+                        feedbackMessage =
+                            "Límite de ${action.appLabel} subido a ${action.newLimitMinutes} min/día." to EmeraldAccent
+                    }
+                    is ProtectedAction.RemoveDomainLimit -> {
+                        StateStore.removeDomainDailyLimit(action.domain)
+                        feedbackMessage = "Límite diario de ${action.domain} eliminado." to EmeraldAccent
+                    }
+                    is ProtectedAction.IncreaseDomainLimit -> {
+                        StateStore.setDomainDailyLimitAfterChallenge(action.domain, action.newLimitMinutes)
+                        feedbackMessage =
+                            "Límite de ${action.domain} subido a ${action.newLimitMinutes} min/día." to EmeraldAccent
+                    }
                     ProtectedAction.PauseAll -> {
                         val mins = selectedMinutes ?: FocusState.PAUSE_DURATION_OPTIONS.first()
                         StateStore.pauseAll(mins)
@@ -271,6 +337,269 @@ fun MainScreen(
                 pendingChallenge = null
             }
         )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DailyLimitsTab(
+    state: FocusState,
+    nowMs: Long,
+    appLabelsByPackage: Map<String, String>,
+    onPickAppForLimit: (minutes: Int) -> Unit,
+    onRequestChallenge: (ProtectedAction) -> Unit,
+    onFeedback: (String, Color) -> Unit
+) {
+    var minutesInput by remember { mutableStateOf("30") }
+    var domainInput by remember { mutableStateOf("") }
+
+    val appLimitEntries = remember(state.appDailyLimits, appLabelsByPackage) {
+        state.appDailyLimits.entries.sortedBy { (pkg, _) ->
+            (appLabelsByPackage[pkg] ?: pkg).lowercase()
+        }
+    }
+    val domainLimitEntries = remember(state.domainDailyLimits) {
+        state.domainDailyLimits.entries.sortedBy { it.key }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(SlateElevated)
+                    .border(1.dp, SlateBorder, RoundedCornerShape(14.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Añadir límite diario individual",
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp
+                )
+                Text(
+                    text = "Ejemplo: YouTube 30 min/día. Al agotar el tiempo del día se bloquea automáticamente y solo podrás pedir máx. 5 min extra superando los filtros.",
+                    color = TextMuted,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = minutesInput,
+                        onValueChange = { minutesInput = it.filter(Char::isDigit).take(3) },
+                        label = { Text("Min/día") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.width(104.dp)
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FocusState.DAILY_LIMIT_PRESETS.forEach { preset ->
+                            val label = if (preset == 60) "1h" else "${preset}m"
+                            ActionChip(label = label, bg = CyanSoft, textColor = CyanAccent) {
+                                minutesInput = preset.toString()
+                            }
+                        }
+                    }
+                }
+
+                Button(
+                    onClick = {
+                        val mins = minutesInput.toIntOrNull()
+                        if (mins == null || mins !in FocusState.MIN_DAILY_LIMIT_MINUTES..FocusState.MAX_DAILY_LIMIT_MINUTES) {
+                            onFeedback("Introduce entre 1 y 720 minutos diarios.", RoseDanger)
+                        } else {
+                            onPickAppForLimit(mins)
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary)
+                ) {
+                    Text("+ Elegir app instalada (${minutesInput.ifBlank { "30" }} min/día)")
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = domainInput,
+                        onValueChange = { domainInput = it },
+                        placeholder = { Text("o web (ej. youtube.com)", fontSize = 12.sp) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedButton(onClick = {
+                        val mins = minutesInput.toIntOrNull()
+                        if (mins == null || mins !in FocusState.MIN_DAILY_LIMIT_MINUTES..FocusState.MAX_DAILY_LIMIT_MINUTES) {
+                            onFeedback("Introduce entre 1 y 720 minutos diarios.", RoseDanger)
+                            return@OutlinedButton
+                        }
+                        val (status, normalized) = StateStore.setDomainDailyLimit(domainInput, mins)
+                        when (status) {
+                            StateStore.LimitUpdateStatus.APPLIED -> {
+                                domainInput = ""
+                                onFeedback("$normalized limitado a $mins min/día.", EmeraldAccent)
+                            }
+                            StateStore.LimitUpdateStatus.REQUIRES_CHALLENGE -> {
+                                if (normalized != null) {
+                                    onRequestChallenge(ProtectedAction.IncreaseDomainLimit(normalized, mins))
+                                }
+                            }
+                            StateStore.LimitUpdateStatus.INVALID -> {
+                                onFeedback("Introduce un dominio válido (ej. youtube.com).", RoseDanger)
+                            }
+                        }
+                    }) {
+                        Text("+ Web", color = TextPrimary, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+
+        if (appLimitEntries.isEmpty() && domainLimitEntries.isEmpty()) {
+            item {
+                InfoBanner(
+                    text = "Aún no tienes límites diarios. Añade una app o una web arriba para controlar su uso diario.",
+                    bgColor = SlateSurface,
+                    textColor = TextMuted
+                )
+            }
+        }
+
+        items(appLimitEntries, key = { "app:${it.key}" }) { (pkg, limitMins) ->
+            val label = appLabelsByPackage[pkg] ?: pkg
+            val usedMs = BlockEngine.appUsedTodayMs(pkg, state, nowMs)
+            val remainingMs = BlockEngine.remainingAppQuotaMs(pkg, state, nowMs) ?: 0L
+            val exhausted = BlockEngine.isAppQuotaExhausted(pkg, state, nowMs)
+            val unlocked = exhausted && BlockEngine.isAppTemporarilyUnlocked(pkg, state, nowMs)
+
+            DailyLimitItemCard(
+                title = "📱 $label",
+                usedMs = usedMs,
+                limitMinutes = limitMins,
+                remainingMs = remainingMs,
+                exhausted = exhausted,
+                unlockExpiresAtMs = if (unlocked) state.appUnlocks[pkg] else null,
+                nowMs = nowMs,
+                onRelock = { StateStore.relockApp(pkg) },
+                onRemove = { onRequestChallenge(ProtectedAction.RemoveAppLimit(pkg, label)) }
+            )
+        }
+
+        items(domainLimitEntries, key = { "dom:${it.key}" }) { (domain, limitMins) ->
+            val usedMs = BlockEngine.domainUsedTodayMs(domain, state, nowMs)
+            val remainingMs = BlockEngine.remainingDomainQuotaMs(domain, state, nowMs) ?: 0L
+            val exhausted = BlockEngine.isDomainQuotaExhausted(domain, state, nowMs)
+            val unlocked = exhausted && BlockEngine.isDomainTemporarilyUnlocked(domain, state, nowMs)
+
+            DailyLimitItemCard(
+                title = "🌐 $domain",
+                usedMs = usedMs,
+                limitMinutes = limitMins,
+                remainingMs = remainingMs,
+                exhausted = exhausted,
+                unlockExpiresAtMs = if (unlocked) state.domainUnlocks[domain] else null,
+                nowMs = nowMs,
+                onRelock = { StateStore.relockDomain(domain) },
+                onRemove = { onRequestChallenge(ProtectedAction.RemoveDomainLimit(domain)) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun DailyLimitItemCard(
+    title: String,
+    usedMs: Long,
+    limitMinutes: Int,
+    remainingMs: Long,
+    exhausted: Boolean,
+    unlockExpiresAtMs: Long?,
+    nowMs: Long,
+    onRelock: () -> Unit,
+    onRemove: () -> Unit
+) {
+    val limitMs = limitMinutes * 60_000L
+    val progress = (usedMs.toFloat() / limitMs.toFloat()).coerceIn(0f, 1f)
+    val usedMinutes = (usedMs / 60_000L).toInt().coerceAtMost(limitMinutes)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(SlateElevated)
+            .border(
+                1.dp,
+                if (exhausted) RoseDanger.copy(alpha = 0.45f) else CyanAccent.copy(alpha = 0.35f),
+                RoundedCornerShape(14.dp)
+            )
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = title,
+                color = TextPrimary,
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.5.sp,
+                modifier = Modifier.weight(1f)
+            )
+            when {
+                unlockExpiresAtMs != null ->
+                    StatusBadge("5m extra · ${BlockEngine.formatRemainingTime(unlockExpiresAtMs, nowMs)}", EmeraldAccent)
+                exhausted -> StatusBadge("Agotado hoy", RoseDanger)
+                else -> StatusBadge("Quedan ${BlockEngine.formatDurationMs(remainingMs)}", CyanAccent)
+            }
+        }
+
+        LinearProgressIndicator(
+            progress = { progress },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(6.dp)
+                .clip(RoundedCornerShape(999.dp)),
+            color = if (exhausted) RoseDanger else CyanAccent,
+            trackColor = SlateSurface
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "$usedMinutes / $limitMinutes min usados hoy · reinicio 00:00",
+                color = TextMuted,
+                fontSize = 11.5.sp
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (unlockExpiresAtMs != null) {
+                    ActionChip(label = "Re-bloquear", bg = EmeraldSoft, textColor = EmeraldAccent, onClick = onRelock)
+                }
+                TextButton(
+                    onClick = onRemove,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Text("Quitar", color = TextMuted, fontSize = 12.sp)
+                }
+            }
+        }
     }
 }
 
@@ -428,7 +757,6 @@ private fun GroupCard(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -458,7 +786,6 @@ private fun GroupCard(
             }
         }
 
-        // Quick mode / timer controls
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -537,7 +864,6 @@ private fun GroupCard(
         if (expanded) {
             HorizontalDivider(color = SlateBorder)
 
-            // Add app or web to this group
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -570,7 +896,6 @@ private fun GroupCard(
                 }
             }
 
-            // Apps list
             group.apps.sorted().forEach { pkg ->
                 val label = appLabelsByPackage[pkg] ?: pkg
                 val unlocked = active && BlockEngine.isAppTemporarilyUnlocked(pkg, state, nowMs)
@@ -593,7 +918,6 @@ private fun GroupCard(
                 )
             }
 
-            // Domains list
             group.domains.sorted().forEach { domain ->
                 val unlocked = active && BlockEngine.isDomainTemporarilyUnlocked(domain, state, nowMs)
                 TargetRow(
@@ -693,7 +1017,6 @@ private fun SettingsTab(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Security summary card
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -728,7 +1051,6 @@ private fun SettingsTab(
             }
         }
 
-        // PIN section
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -814,7 +1136,6 @@ private fun SettingsTab(
             }
         }
 
-        // Wait seconds section
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -973,7 +1294,7 @@ private fun ProtectedActionDialog(
     val isResetPin = action is ProtectedAction.ResetForgottenPin
     val waitSeconds = if (isResetPin) FocusState.PIN_RESET_WAIT_SECONDS else state.waitSeconds
 
-    val (badge, title, subtitle, confirmLabel, isDanger, durations) = when (action) {
+    val meta = when (action) {
         is ProtectedAction.DeactivateGroup -> ChallengeMeta(
             "Grupo activo",
             "¿Desactivar «${action.groupName}»?",
@@ -1004,6 +1325,38 @@ private fun ProtectedActionDialog(
             "Pertenece al grupo activo «${action.groupName}». Supera los filtros para quitarlo.",
             "Quitar web",
             true,
+            emptyList()
+        )
+        is ProtectedAction.RemoveAppLimit -> ChallengeMeta(
+            "Límite diario",
+            "¿Quitar límite de ${action.appLabel}?",
+            "Supera los filtros para eliminar el límite de uso diario de esta app.",
+            "Quitar límite",
+            true,
+            emptyList()
+        )
+        is ProtectedAction.IncreaseAppLimit -> ChallengeMeta(
+            "Límite diario",
+            "¿Subir límite de ${action.appLabel} a ${action.newLimitMinutes} min/día?",
+            "Aumentar un límite diario ya activo exige superar los filtros.",
+            "Subir a ${action.newLimitMinutes} min/día",
+            false,
+            emptyList()
+        )
+        is ProtectedAction.RemoveDomainLimit -> ChallengeMeta(
+            "Límite diario",
+            "¿Quitar límite de ${action.domain}?",
+            "Supera los filtros para eliminar el límite diario de esta web.",
+            "Quitar límite",
+            true,
+            emptyList()
+        )
+        is ProtectedAction.IncreaseDomainLimit -> ChallengeMeta(
+            "Límite diario",
+            "¿Subir límite de ${action.domain} a ${action.newLimitMinutes} min/día?",
+            "Aumentar un límite diario ya activo exige superar los filtros.",
+            "Subir a ${action.newLimitMinutes} min/día",
+            false,
             emptyList()
         )
         ProtectedAction.PauseAll -> ChallengeMeta(
@@ -1043,18 +1396,18 @@ private fun ProtectedActionDialog(
                 .verticalScroll(rememberScrollState())
         ) {
             ChallengeCard(
-                badgeText = badge,
-                badgeColor = if (isDanger) RoseDanger else AmberAccent,
-                title = title,
-                subtitle = subtitle,
+                badgeText = meta.badge,
+                badgeColor = if (meta.isDanger) RoseDanger else AmberAccent,
+                title = meta.title,
+                subtitle = meta.subtitle,
                 requiredWaitSeconds = waitSeconds,
                 hasPin = state.hasPin,
                 skipPinStep = isResetPin,
                 pinHashHex = state.pinHashHex,
                 pinSaltHex = state.pinSaltHex,
-                durationOptions = durations,
-                confirmButtonLabel = confirmLabel,
-                isDangerConfirm = isDanger,
+                durationOptions = meta.durations,
+                confirmButtonLabel = meta.confirmLabel,
+                isDangerConfirm = meta.isDanger,
                 cancelButtonLabel = "Cancelar",
                 onCancel = onDismiss,
                 onComplete = onConfirmed

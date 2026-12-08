@@ -219,7 +219,7 @@
           style="border-top: 1px solid var(--border); padding-top: 14px"
         >
           <span class="text-xs muted">
-            Respaldo local en JSON (importar solo añade grupos y dominios nuevos sin borrar los actuales).
+            Respaldo local en JSON (importar solo añade grupos, dominios y límites nuevos sin borrar los actuales).
           </span>
           <div class="row">
             <button id="export-btn" class="btn btn-secondary btn-sm" type="button">
@@ -231,6 +231,57 @@
             <input id="import-file" type="file" accept="application/json" class="hidden" />
           </div>
         </div>
+      </section>
+
+      <section class="section-card stack-md">
+        <div class="row-between wrap">
+          <div>
+            <h2 style="font-size: 16px">4. Límites de uso diario por web</h2>
+            <p class="text-sm muted">
+              Define cuántos minutos al día puedes usar cada web (ej. <span class="mono">youtube.com</span> 30 min/día). Al agotarse, solo podrás pedir un máximo de 5 min extra pasando los filtros.
+            </p>
+          </div>
+          <span id="options-limit-count" class="badge badge-cyan">0 límites</span>
+        </div>
+
+        <form id="options-limit-form" class="stack-sm" autocomplete="off">
+          <div class="row wrap">
+            <div style="flex: 2; min-width: 180px">
+              <label class="label" for="options-limit-domain">Dominio</label>
+              <input
+                id="options-limit-domain"
+                class="input"
+                type="text"
+                placeholder="ej. youtube.com"
+              />
+            </div>
+            <div style="width: 130px">
+              <label class="label" for="options-limit-minutes">Minutos/día</label>
+              <input
+                id="options-limit-minutes"
+                class="input"
+                type="number"
+                min="1"
+                max="720"
+                value="30"
+              />
+            </div>
+            <div style="align-self: flex-end">
+              <button class="btn btn-primary" type="submit">Guardar límite</button>
+            </div>
+          </div>
+
+          <div id="options-limit-presets" class="chip-bar">
+            <span class="text-xs muted">Atajos:</span>
+            <button class="chip-btn chip-btn-cyan" type="button" data-mins="15">15 min</button>
+            <button class="chip-btn chip-btn-cyan" type="button" data-mins="30">30 min</button>
+            <button class="chip-btn chip-btn-cyan" type="button" data-mins="45">45 min</button>
+            <button class="chip-btn chip-btn-cyan" type="button" data-mins="60">1 hora</button>
+          </div>
+          <div id="options-limit-error" class="text-xs" style="color: #fda4af"></div>
+        </form>
+
+        <div id="options-limit-list" class="stack-sm"></div>
       </section>
     </main>
 

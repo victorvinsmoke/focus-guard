@@ -19,13 +19,15 @@ import {
   buildBlockingRules,
   getActiveGroupDomains,
   getActiveGroupsForDomain,
+  getRemainingDailyQuotaMs,
   isBlockerPaused,
   isDomainActivelyBlocked,
+  isDomainQuotaExhausted,
   isDomainTemporarilyUnlocked,
   isGroupActive
 } from "../src/lib/rules.js";
 import { sanitizeState, toPublicState } from "../src/lib/storage.js";
-import { formatRemainingTime } from "../src/lib/time.js";
+import { formatRemainingTime, getLocalDateKey } from "../src/lib/time.js";
 
 const results = [];
 
@@ -232,6 +234,35 @@ await test("formatRemainingTime formats seconds, minutes, and hours", () => {
   assertEqual(formatRemainingTime(now + 5 * 60_000, now), "5 min");
   assertEqual(formatRemainingTime(now + 120 * 60_000, now), "2h");
   assertEqual(formatRemainingTime(now + 115 * 60_000, now), "1h 55m");
+});
+
+await test("daily limits block only when quota is exhausted and reset on a new day", () => {
+  const todayMs = new Date(2026, 11, 8, 12, 0, 0).getTime();
+  const tomorrowMs = new Date(2026, 11, 9, 0, 5, 0).getTime();
+  const state = {
+    groups: [],
+    dailyLimits: { "youtube.com": 30, "twitch.tv": 15 },
+    dailyUsage: {
+      date: getLocalDateKey(todayMs),
+      domains: {
+        "youtube.com": 30 * 60_000,
+        "twitch.tv": 10 * 60_000
+      }
+    },
+    unlocks: {},
+    pausedUntil: null
+  };
+
+  assertEqual(isDomainQuotaExhausted("youtube.com", state, todayMs), true);
+  assertEqual(isDomainQuotaExhausted("twitch.tv", state, todayMs), false);
+  assertEqual(getRemainingDailyQuotaMs("twitch.tv", state, todayMs), 5 * 60_000);
+  assertEqual(isDomainActivelyBlocked("youtube.com", state, todayMs), true);
+  assertEqual(isDomainActivelyBlocked("twitch.tv", state, todayMs), false);
+  assertEqual(buildBlockingRules(state, todayMs).length, 1);
+
+  // Next calendar day resets usage automatically
+  assertEqual(isDomainQuotaExhausted("youtube.com", state, tomorrowMs), false);
+  assertEqual(buildBlockingRules(state, tomorrowMs).length, 0);
 });
 
 const passed = results.filter((entry) => entry.ok).length;

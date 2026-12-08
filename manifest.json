@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "FocusGuard — Bloqueador con Filtros",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Bloquea páginas web distractoras y exige cuenta atrás activa y PIN personal para desbloqueos temporales o cambios en la lista.",
   "icons": {
     "16": "icons/icon16.png",

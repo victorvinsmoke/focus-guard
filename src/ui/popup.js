@@ -1,11 +1,15 @@
+import { parseDailyLimitMinutes } from "../lib/challenge.js";
 import { normalizeDomain } from "../lib/domain.js";
 import {
-  getActiveGroupDomains,
+  getAllEnforcedBlockedDomains,
+  getDomainUsedTodayMs,
+  getRemainingDailyQuotaMs,
   isBlockerPaused,
+  isDomainQuotaExhausted,
   isDomainTemporarilyUnlocked,
   isGroupActive
 } from "../lib/rules.js";
-import { formatRemainingTime } from "../lib/time.js";
+import { formatDurationMs, formatRemainingTime } from "../lib/time.js";
 
 const statusBadge = document.getElementById("status-badge");
 const waitSummary = document.getElementById("wait-summary");
@@ -25,7 +29,13 @@ const domainInput = document.getElementById("domain-input");
 const targetGroupSelect = document.getElementById("target-group-select");
 const addError = document.getElementById("add-error");
 
+const tabGroupsBtn = document.getElementById("tab-groups-btn");
+const tabLimitsBtn = document.getElementById("tab-limits-btn");
+const groupsPanel = document.getElementById("groups-panel");
+const limitsPanel = document.getElementById("limits-panel");
+
 const groupCount = document.getElementById("group-count");
+const limitCount = document.getElementById("limit-count");
 const toggleNewGroupBtn = document.getElementById("toggle-new-group-btn");
 const newGroupForm = document.getElementById("new-group-form");
 const newGroupName = document.getElementById("new-group-name");
@@ -34,18 +44,33 @@ const newGroupError = document.getElementById("new-group-error");
 const cancelNewGroupBtn = document.getElementById("cancel-new-group-btn");
 const groupList = document.getElementById("group-list");
 
+const limitForm = document.getElementById("limit-form");
+const limitDomainInput = document.getElementById("limit-domain-input");
+const limitMinutesInput = document.getElementById("limit-minutes-input");
+const limitError = document.getElementById("limit-error");
+const limitList = document.getElementById("limit-list");
+
 const pauseBtn = document.getElementById("pause-btn");
 const optionsBtn = document.getElementById("options-btn");
 
 let currentState = null;
 let activeTabDomain = null;
 let selectedGroupId = null;
+let activeTabPanel = "groups";
 const expandedGroups = new Set();
 
 function openChallengeTab(queryParams) {
   const query = new URLSearchParams(queryParams);
   chrome.tabs.create({ url: chrome.runtime.getURL(`src/ui/blocked.html?${query.toString()}`) });
   window.close();
+}
+
+function setActiveTab(tabName) {
+  activeTabPanel = tabName;
+  tabGroupsBtn.classList.toggle("active", tabName === "groups");
+  tabLimitsBtn.classList.toggle("active", tabName === "limits");
+  groupsPanel.classList.toggle("hidden", tabName !== "groups");
+  limitsPanel.classList.toggle("hidden", tabName !== "limits");
 }
 
 function renderGroupSelect(state) {
@@ -88,14 +113,14 @@ function renderCurrentTabSection(state) {
   currentDomainEl.textContent = activeTabDomain;
   currentDomainEl.classList.remove("muted");
 
-  const isListedInActiveGroup = getActiveGroupDomains(state).includes(activeTabDomain);
+  const isEnforced = getAllEnforcedBlockedDomains(state).includes(activeTabDomain);
 
-  if (isListedInActiveGroup && isDomainTemporarilyUnlocked(activeTabDomain, state)) {
+  if (isEnforced && isDomainTemporarilyUnlocked(activeTabDomain, state)) {
     relockCurrentBtn.classList.remove("hidden");
     return;
   }
 
-  if (isListedInActiveGroup) {
+  if (isEnforced) {
     currentStatusPill.classList.remove("hidden");
     return;
   }
@@ -216,83 +241,57 @@ function renderGroups(state) {
       }
 
       controls.appendChild(
-        createChip(
-          "Permanente",
-          "chip-btn-primary",
-          async () => {
-            const response = await chrome.runtime.sendMessage({
-              type: "ACTIVATE_GROUP",
-              groupId: group.id,
-              mode: "permanent"
-            });
-            if (response?.ok) render(response.state);
-          },
-          "Activar bloqueo permanente"
-        )
+        createChip("Permanente", "chip-btn-primary", async () => {
+          const response = await chrome.runtime.sendMessage({
+            type: "ACTIVATE_GROUP",
+            groupId: group.id,
+            mode: "permanent"
+          });
+          if (response?.ok) render(response.state);
+        })
       );
 
       controls.appendChild(
-        createChip(
-          "Borrar",
-          "",
-          async () => {
-            const response = await chrome.runtime.sendMessage({
-              type: "DELETE_GROUP_INACTIVE",
-              groupId: group.id
-            });
-            if (response?.ok) render(response.state);
-          },
-          "Eliminar este grupo inactivo"
-        )
+        createChip("Borrar", "", async () => {
+          const response = await chrome.runtime.sendMessage({
+            type: "DELETE_GROUP_INACTIVE",
+            groupId: group.id
+          });
+          if (response?.ok) render(response.state);
+        })
       );
     } else if (group.mode === "timer") {
       controls.appendChild(
-        createChip(
-          "+30m",
-          "chip-btn-cyan",
-          async () => {
-            const response = await chrome.runtime.sendMessage({
-              type: "EXTEND_GROUP_TIMER",
-              groupId: group.id,
-              addMinutes: 30
-            });
-            if (response?.ok) render(response.state);
-          },
-          "Añadir 30 minutos al temporizador"
-        )
+        createChip("+30m", "chip-btn-cyan", async () => {
+          const response = await chrome.runtime.sendMessage({
+            type: "EXTEND_GROUP_TIMER",
+            groupId: group.id,
+            addMinutes: 30
+          });
+          if (response?.ok) render(response.state);
+        })
       );
 
       controls.appendChild(
-        createChip(
-          "Hacer perm.",
-          "chip-btn-primary",
-          async () => {
-            const response = await chrome.runtime.sendMessage({
-              type: "ACTIVATE_GROUP",
-              groupId: group.id,
-              mode: "permanent"
-            });
-            if (response?.ok) render(response.state);
-          },
-          "Convertir en bloqueo permanente"
-        )
+        createChip("Hacer perm.", "chip-btn-primary", async () => {
+          const response = await chrome.runtime.sendMessage({
+            type: "ACTIVATE_GROUP",
+            groupId: group.id,
+            mode: "permanent"
+          });
+          if (response?.ok) render(response.state);
+        })
       );
 
       controls.appendChild(
-        createChip(
-          "Desactivar",
-          "chip-btn-danger",
-          () => openChallengeTab({ action: "deactivate_group", groupId: group.id }),
-          "Requiere superar los filtros"
+        createChip("Desactivar", "chip-btn-danger", () =>
+          openChallengeTab({ action: "deactivate_group", groupId: group.id })
         )
       );
     } else {
       controls.appendChild(
-        createChip(
-          "Desactivar",
-          "chip-btn-danger",
-          () => openChallengeTab({ action: "deactivate_group", groupId: group.id }),
-          "Requiere superar los filtros"
+        createChip("Desactivar", "chip-btn-danger", () =>
+          openChallengeTab({ action: "deactivate_group", groupId: group.id })
         )
       );
     }
@@ -354,9 +353,6 @@ function renderGroups(state) {
           removeBtn.type = "button";
           removeBtn.className = "btn btn-ghost btn-sm";
           removeBtn.textContent = "Quitar";
-          removeBtn.title = active
-            ? "Requiere superar los filtros"
-            : "Quitar del grupo inactivo";
           removeBtn.addEventListener("click", async () => {
             if (active) {
               openChallengeTab({ action: "remove", domain, groupId: group.id });
@@ -384,10 +380,111 @@ function renderGroups(state) {
   }
 }
 
+function renderDailyLimits(state) {
+  const entries = Object.entries(state.dailyLimits || {}).sort((a, b) => a[0].localeCompare(b[0]));
+  limitCount.textContent = String(entries.length);
+  limitList.textContent = "";
+
+  if (entries.length === 0) {
+    const emptyState = document.createElement("div");
+    emptyState.className = "empty-state";
+    emptyState.textContent =
+      "Sin límites diarios. Ejemplo: limita youtube.com a 30 min/día (al agotarlo solo podrás pedir máx. 5 min extra).";
+    limitList.appendChild(emptyState);
+    return;
+  }
+
+  const now = Date.now();
+
+  for (const [domain, limitMinutes] of entries) {
+    const usedMs = getDomainUsedTodayMs(domain, state, now);
+    const limitMs = limitMinutes * 60_000;
+    const remainingMs = getRemainingDailyQuotaMs(domain, state, now) ?? 0;
+    const exhausted = isDomainQuotaExhausted(domain, state, now);
+    const unlocked = exhausted && isDomainTemporarilyUnlocked(domain, state, now);
+    const usedPercent = Math.min(100, Math.round((usedMs / limitMs) * 100));
+
+    const card = document.createElement("div");
+    card.className = "group-card";
+    card.style.gap = "7px";
+
+    const topRow = document.createElement("div");
+    topRow.className = "row-between";
+
+    const nameEl = document.createElement("span");
+    nameEl.className = "domain-name";
+    nameEl.textContent = domain;
+
+    const statusBadgeEl = document.createElement("span");
+    if (unlocked) {
+      statusBadgeEl.className = "badge badge-emerald";
+      statusBadgeEl.textContent = `Extra · ${formatRemainingTime(state.unlocks[domain], now)}`;
+    } else if (exhausted) {
+      statusBadgeEl.className = "badge badge-danger";
+      statusBadgeEl.textContent = "Agotado hoy";
+    } else {
+      statusBadgeEl.className = "badge badge-cyan";
+      statusBadgeEl.textContent = `Quedan ${formatDurationMs(remainingMs)}`;
+    }
+
+    topRow.appendChild(nameEl);
+    topRow.appendChild(statusBadgeEl);
+    card.appendChild(topRow);
+
+    const track = document.createElement("div");
+    track.className = "quota-track";
+    const fill = document.createElement("div");
+    fill.className = `quota-fill${exhausted ? " exhausted" : ""}`;
+    fill.style.width = `${usedPercent}%`;
+    track.appendChild(fill);
+    card.appendChild(track);
+
+    const bottomRow = document.createElement("div");
+    bottomRow.className = "row-between";
+
+    const usedMinutes = Math.min(limitMinutes, Math.floor(usedMs / 60_000));
+    const usageText = document.createElement("span");
+    usageText.className = "text-xs muted";
+    usageText.textContent = `${usedMinutes} / ${limitMinutes} min usados hoy`;
+
+    const actions = document.createElement("div");
+    actions.className = "row";
+    actions.style.gap = "4px";
+
+    if (unlocked) {
+      const relockBtn = document.createElement("button");
+      relockBtn.type = "button";
+      relockBtn.className = "btn btn-emerald btn-sm";
+      relockBtn.textContent = "Re-bloquear";
+      relockBtn.addEventListener("click", async () => {
+        const response = await chrome.runtime.sendMessage({ type: "RELOCK_DOMAIN", domain });
+        if (response?.ok) render(response.state);
+      });
+      actions.appendChild(relockBtn);
+    }
+
+    const removeBtn = document.createElement("button");
+    removeBtn.type = "button";
+    removeBtn.className = "btn btn-ghost btn-sm";
+    removeBtn.textContent = "Quitar";
+    removeBtn.addEventListener("click", () => {
+      openChallengeTab({ action: "remove_limit", domain });
+    });
+    actions.appendChild(removeBtn);
+
+    bottomRow.appendChild(usageText);
+    bottomRow.appendChild(actions);
+    card.appendChild(bottomRow);
+
+    limitList.appendChild(card);
+  }
+}
+
 function render(state) {
   currentState = state;
   const paused = isBlockerPaused(state);
   const activeGroupCount = (state.groups || []).filter((group) => isGroupActive(group)).length;
+  const limitTotal = Object.keys(state.dailyLimits || {}).length;
 
   waitSummary.textContent = state.settings.hasPin
     ? `Espera: ${state.settings.waitSeconds}s · PIN activo`
@@ -399,9 +496,11 @@ function render(state) {
     pausedText.textContent = `Bloqueo pausado (${formatRemainingTime(state.pausedUntil)})`;
     pausedBanner.classList.remove("hidden");
     pauseBtn.classList.add("hidden");
-  } else if (activeGroupCount > 0) {
+  } else if (activeGroupCount > 0 || limitTotal > 0) {
     statusBadge.textContent =
-      activeGroupCount === 1 ? "1 grupo activo" : `${activeGroupCount} activos`;
+      activeGroupCount > 0
+        ? `${activeGroupCount} ${activeGroupCount === 1 ? "grupo" : "grupos"}`
+        : `${limitTotal} ${limitTotal === 1 ? "límite" : "límites"}`;
     statusBadge.className = "badge badge-emerald";
     pausedBanner.classList.add("hidden");
     pauseBtn.classList.remove("hidden");
@@ -417,6 +516,7 @@ function render(state) {
   renderGroupSelect(state);
   renderCurrentTabSection(state);
   renderGroups(state);
+  renderDailyLimits(state);
 }
 
 async function init() {
@@ -427,11 +527,17 @@ async function init() {
     ]);
 
     activeTabDomain = normalizeDomain(tabs?.[0]?.url || "");
+    if (activeTabDomain && !limitDomainInput.value) {
+      limitDomainInput.placeholder = activeTabDomain;
+    }
     if (response?.ok) render(response.state);
   } catch (err) {
     addError.textContent = err?.message || "No se pudo cargar el estado.";
   }
 }
+
+tabGroupsBtn.addEventListener("click", () => setActiveTab("groups"));
+tabLimitsBtn.addEventListener("click", () => setActiveTab("limits"));
 
 targetGroupSelect.addEventListener("change", () => {
   selectedGroupId = targetGroupSelect.value || null;
@@ -455,6 +561,40 @@ addForm.addEventListener("submit", async (event) => {
 
   domainInput.value = "";
   if (response.groupId) expandedGroups.add(response.groupId);
+  render(response.state);
+});
+
+limitForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  limitError.textContent = "";
+  const rawDomain = limitDomainInput.value.trim() || activeTabDomain || "";
+  const domain = normalizeDomain(rawDomain);
+  const minutes = parseDailyLimitMinutes(limitMinutesInput.value);
+
+  if (!domain) {
+    limitError.textContent = "Introduce un dominio válido (ej. youtube.com).";
+    return;
+  }
+  if (!minutes) {
+    limitError.textContent = "El límite debe estar entre 1 y 720 minutos.";
+    return;
+  }
+
+  const response = await chrome.runtime.sendMessage({
+    type: "SET_DAILY_LIMIT",
+    domain,
+    limitMinutes: minutes
+  });
+  if (!response?.ok) {
+    if (response?.code === "LIMIT_PROTECTED") {
+      openChallengeTab({ action: "increase_limit", domain, limitMinutes: String(minutes) });
+      return;
+    }
+    limitError.textContent = response?.error || "No se pudo guardar el límite.";
+    return;
+  }
+
+  limitDomainInput.value = "";
   render(response.state);
 });
 

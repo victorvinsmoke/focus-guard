@@ -25,6 +25,7 @@ import com.focusguard.app.model.FocusState
 import com.focusguard.app.model.GroupMode
 import com.focusguard.app.model.TargetType
 import com.focusguard.app.ui.ChallengeCard
+import com.focusguard.app.ui.theme.AmberAccent
 import com.focusguard.app.ui.theme.CyanAccent
 import com.focusguard.app.ui.theme.FocusGuardTheme
 import com.focusguard.app.ui.theme.IndigoPrimary
@@ -55,12 +56,23 @@ class BlockOverlayActivity : ComponentActivity() {
                     TargetType.APP -> BlockEngine.blockingGroupsForApp(targetId, state, nowMs)
                     TargetType.DOMAIN -> BlockEngine.blockingGroupsForDomain(targetId, state, nowMs)
                 }
+                val isQuotaExhausted = when (targetType) {
+                    TargetType.APP -> BlockEngine.isAppQuotaExhausted(targetId, state, nowMs)
+                    TargetType.DOMAIN -> BlockEngine.isDomainQuotaExhausted(targetId, state, nowMs)
+                }
+                val dailyLimitMinutes = when (targetType) {
+                    TargetType.APP -> state.appDailyLimits[targetId]
+                    TargetType.DOMAIN -> state.domainDailyLimits[targetId]
+                }
 
                 BackHandler { goHome() }
 
                 val pills = buildList {
                     if (displayName.isNotBlank()) {
                         add(displayName to RoseDanger)
+                    }
+                    if (isQuotaExhausted && dailyLimitMinutes != null) {
+                        add("Límite diario agotado ($dailyLimitMinutes min/día)" to AmberAccent)
                     }
                     blockingGroups.forEach { group ->
                         val label = if (group.mode == GroupMode.TIMER && group.blockedUntilMs != null) {
@@ -72,6 +84,12 @@ class BlockOverlayActivity : ComponentActivity() {
                     }
                 }
 
+                val durationOptions = if (isQuotaExhausted) {
+                    FocusState.QUOTA_EXTRA_DURATION_OPTIONS
+                } else {
+                    FocusState.UNLOCK_DURATION_OPTIONS
+                }
+
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -81,20 +99,40 @@ class BlockOverlayActivity : ComponentActivity() {
                     contentAlignment = Alignment.Center
                 ) {
                     ChallengeCard(
-                        badgeText = if (targetType == TargetType.APP) "App bloqueada" else "Web bloqueada",
-                        badgeColor = IndigoPrimary,
-                        title = "¿Seguro que quieres abrir ${displayName.ifBlank { "este contenido" }}?",
-                        subtitle = "Has bloqueado esto para proteger tu estudio. Supera los filtros si necesitas un acceso breve.",
+                        badgeText = when {
+                            isQuotaExhausted -> "Límite agotado"
+                            targetType == TargetType.APP -> "App bloqueada"
+                            else -> "Web bloqueada"
+                        },
+                        badgeColor = if (isQuotaExhausted) AmberAccent else IndigoPrimary,
+                        title = if (isQuotaExhausted) {
+                            "Has agotado tu tiempo diario en ${displayName.ifBlank { "este contenido" }}"
+                        } else {
+                            "¿Seguro que quieres abrir ${displayName.ifBlank { "este contenido" }}?"
+                        },
+                        subtitle = if (isQuotaExhausted) {
+                            "Ya has consumido tus ${dailyLimitMinutes ?: 0} minutos de hoy. Si necesitas entrar, solo puedes pedir un máximo de 5 minutos extra pasando los filtros."
+                        } else {
+                            "Has bloqueado esto para proteger tu estudio. Supera los filtros si necesitas un acceso breve."
+                        },
                         contextPills = pills,
                         requiredWaitSeconds = state.waitSeconds,
                         hasPin = state.hasPin,
                         pinHashHex = state.pinHashHex,
                         pinSaltHex = state.pinSaltHex,
-                        durationOptions = FocusState.UNLOCK_DURATION_OPTIONS,
-                        confirmButtonLabel = "Desbloquear temporalmente",
+                        durationOptions = durationOptions,
+                        confirmButtonLabel = if (isQuotaExhausted) {
+                            "Desbloquear 5 min extra"
+                        } else {
+                            "Desbloquear temporalmente"
+                        },
                         onCancel = { goHome() },
                         onComplete = { minutes ->
-                            val grantMins = minutes ?: FocusState.UNLOCK_DURATION_OPTIONS.first()
+                            val grantMins = if (isQuotaExhausted) {
+                                (minutes ?: 5).coerceAtMost(5)
+                            } else {
+                                minutes ?: FocusState.UNLOCK_DURATION_OPTIONS.first()
+                            }
                             when (targetType) {
                                 TargetType.APP -> StateStore.grantTemporaryAppUnlock(targetId, grantMins)
                                 TargetType.DOMAIN -> StateStore.grantTemporaryDomainUnlock(targetId, grantMins)

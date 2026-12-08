@@ -1,11 +1,19 @@
 import {
   GROUP_TIMER_PRESETS,
   clampWaitSeconds,
+  parseDailyLimitMinutes,
   parseGroupTimerMinutes
 } from "../lib/challenge.js";
 import { validatePinFormat } from "../lib/crypto.js";
-import { isDomainTemporarilyUnlocked, isGroupActive } from "../lib/rules.js";
-import { formatRemainingTime } from "../lib/time.js";
+import { normalizeDomain } from "../lib/domain.js";
+import {
+  getDomainUsedTodayMs,
+  getRemainingDailyQuotaMs,
+  isDomainQuotaExhausted,
+  isDomainTemporarilyUnlocked,
+  isGroupActive
+} from "../lib/rules.js";
+import { formatDurationMs, formatRemainingTime } from "../lib/time.js";
 
 const queryParams = new URLSearchParams(window.location.search);
 
@@ -50,6 +58,14 @@ const optionsGroupList = document.getElementById("options-group-list");
 const exportBtn = document.getElementById("export-btn");
 const importBtn = document.getElementById("import-btn");
 const importFile = document.getElementById("import-file");
+
+const optionsLimitCount = document.getElementById("options-limit-count");
+const optionsLimitForm = document.getElementById("options-limit-form");
+const optionsLimitDomain = document.getElementById("options-limit-domain");
+const optionsLimitMinutes = document.getElementById("options-limit-minutes");
+const optionsLimitPresets = document.getElementById("options-limit-presets");
+const optionsLimitError = document.getElementById("options-limit-error");
+const optionsLimitList = document.getElementById("options-limit-list");
 
 let state = null;
 let settingsSessionActive = false;
@@ -471,6 +487,108 @@ function renderAll() {
   waitInput.value = String(state.settings.waitSeconds);
   renderPinSection();
   renderGroups();
+  renderDailyLimits();
+}
+
+function renderDailyLimits() {
+  const entries = Object.entries(state.dailyLimits || {}).sort((a, b) => a[0].localeCompare(b[0]));
+  optionsLimitCount.textContent =
+    entries.length === 1 ? "1 límite" : `${entries.length} límites`;
+  optionsLimitList.textContent = "";
+
+  if (entries.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    empty.textContent = "Aún no tienes límites diarios configurados.";
+    optionsLimitList.appendChild(empty);
+    return;
+  }
+
+  const now = Date.now();
+  for (const [domain, limitMinutes] of entries) {
+    const usedMs = getDomainUsedTodayMs(domain, state, now);
+    const remainingMs = getRemainingDailyQuotaMs(domain, state, now) ?? 0;
+    const exhausted = isDomainQuotaExhausted(domain, state, now);
+    const unlocked = exhausted && isDomainTemporarilyUnlocked(domain, state, now);
+    const usedPercent = Math.min(100, Math.round((usedMs / (limitMinutes * 60_000)) * 100));
+
+    const card = document.createElement("div");
+    card.className = "group-card";
+    card.style.padding = "12px 14px";
+
+    const topRow = document.createElement("div");
+    topRow.className = "row-between wrap";
+
+    const left = document.createElement("div");
+    left.className = "row wrap";
+    left.style.gap = "8px";
+
+    const title = document.createElement("span");
+    title.className = "domain-name";
+    title.textContent = domain;
+    left.appendChild(title);
+
+    const badge = document.createElement("span");
+    if (unlocked) {
+      badge.className = "badge badge-emerald";
+      badge.textContent = `5 min extra · ${formatRemainingTime(state.unlocks[domain], now)}`;
+    } else if (exhausted) {
+      badge.className = "badge badge-danger";
+      badge.textContent = "Agotado hoy";
+    } else {
+      badge.className = "badge badge-cyan";
+      badge.textContent = `Quedan ${formatDurationMs(remainingMs)}`;
+    }
+    left.appendChild(badge);
+
+    const actions = document.createElement("div");
+    actions.className = "row";
+    actions.style.gap = "6px";
+
+    if (unlocked) {
+      const relockBtn = document.createElement("button");
+      relockBtn.type = "button";
+      relockBtn.className = "btn btn-emerald btn-sm";
+      relockBtn.textContent = "Re-bloquear";
+      relockBtn.addEventListener("click", async () => {
+        const response = await chrome.runtime.sendMessage({ type: "RELOCK_DOMAIN", domain });
+        if (response?.ok) {
+          state = response.state;
+          renderDailyLimits();
+          showFeedback(`${domain} vuelve a estar bloqueado.`);
+        }
+      });
+      actions.appendChild(relockBtn);
+    }
+
+    const removeBtn = document.createElement("button");
+    removeBtn.type = "button";
+    removeBtn.className = "btn btn-ghost btn-sm";
+    removeBtn.textContent = "Quitar (con filtros)";
+    removeBtn.addEventListener("click", () => {
+      openChallenge({ action: "remove_limit", domain });
+    });
+    actions.appendChild(removeBtn);
+
+    topRow.appendChild(left);
+    topRow.appendChild(actions);
+    card.appendChild(topRow);
+
+    const track = document.createElement("div");
+    track.className = "quota-track";
+    const fill = document.createElement("div");
+    fill.className = `quota-fill${exhausted ? " exhausted" : ""}`;
+    fill.style.width = `${usedPercent}%`;
+    track.appendChild(fill);
+    card.appendChild(track);
+
+    const meta = document.createElement("span");
+    meta.className = "text-xs muted";
+    meta.textContent = `${Math.min(limitMinutes, Math.floor(usedMs / 60_000))} / ${limitMinutes} min usados hoy (se reinicia a las 00:00).`;
+    card.appendChild(meta);
+
+    optionsLimitList.appendChild(card);
+  }
 }
 
 async function loadState() {
@@ -645,21 +763,64 @@ waitForm.addEventListener("submit", async (event) => {
 
 exportBtn.addEventListener("click", () => {
   const backup = {
-    version: 2,
+    version: 3,
     exportedAt: new Date().toISOString(),
     groups: (state?.groups || []).map((group) => ({
       name: group.name,
       mode: group.mode === "permanent" ? "permanent" : "off",
       domains: group.domains
-    }))
+    })),
+    dailyLimits: state?.dailyLimits || {}
   };
   const blob = new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" });
   const downloadUrl = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = downloadUrl;
-  link.download = "focusguard-groups.json";
+  link.download = "focusguard-backup.json";
   link.click();
   URL.revokeObjectURL(downloadUrl);
+});
+
+optionsLimitPresets.addEventListener("click", (event) => {
+  const presetBtn = event.target.closest("button[data-mins]");
+  if (!presetBtn) return;
+  optionsLimitMinutes.value = presetBtn.dataset.mins;
+});
+
+optionsLimitForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  optionsLimitError.textContent = "";
+
+  const domain = normalizeDomain(optionsLimitDomain.value);
+  const minutes = parseDailyLimitMinutes(optionsLimitMinutes.value);
+
+  if (!domain) {
+    optionsLimitError.textContent = "Introduce un dominio válido (ej. youtube.com).";
+    return;
+  }
+  if (!minutes) {
+    optionsLimitError.textContent = "El límite debe estar entre 1 y 720 minutos.";
+    return;
+  }
+
+  const response = await chrome.runtime.sendMessage({
+    type: "SET_DAILY_LIMIT",
+    domain,
+    limitMinutes: minutes
+  });
+  if (!response?.ok) {
+    if (response?.code === "LIMIT_PROTECTED") {
+      openChallenge({ action: "increase_limit", domain, limitMinutes: String(minutes) });
+      return;
+    }
+    optionsLimitError.textContent = response?.error || "No se pudo guardar el límite.";
+    return;
+  }
+
+  optionsLimitDomain.value = "";
+  state = response.state;
+  renderDailyLimits();
+  showFeedback(`Límite diario de ${domain} guardado en ${minutes} min/día.`);
 });
 
 importBtn.addEventListener("click", () => {
@@ -674,7 +835,11 @@ importFile.addEventListener("change", async () => {
     const parsed = JSON.parse(await file.text());
     let payload;
     if (Array.isArray(parsed?.groups)) {
-      payload = { type: "IMPORT_DATA", groups: parsed.groups };
+      payload = {
+        type: "IMPORT_DATA",
+        groups: parsed.groups,
+        dailyLimits: parsed.dailyLimits
+      };
     } else if (Array.isArray(parsed)) {
       payload = { type: "IMPORT_DATA", domains: parsed };
     } else if (Array.isArray(parsed?.blockedDomains)) {
@@ -688,6 +853,7 @@ importFile.addEventListener("change", async () => {
     if (response?.ok) {
       state = response.state;
       renderGroups();
+      renderDailyLimits();
       showFeedback(
         `Importación completada: ${response.addedGroups} grupos nuevos y ${response.addedCount} dominios añadidos.`
       );

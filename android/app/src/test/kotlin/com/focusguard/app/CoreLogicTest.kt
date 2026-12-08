@@ -116,4 +116,55 @@ class CoreLogicTest {
         assertEquals("2h", BlockEngine.formatRemainingTime(now + 120 * 60_000L, now))
         assertEquals("1h 55m", BlockEngine.formatRemainingTime(now + 115 * 60_000L, now))
     }
+
+    @Test
+    fun dailyLimitsEnforcePerAppAndPerWebQuotaAndResetNextDay() {
+        val todayMs = 1_796_727_600_000L // 2026-12-08
+        val tomorrowMs = todayMs + 24 * 60 * 60_000L
+        val todayKey = BlockEngine.localDateKey(todayMs)
+
+        val state = FocusState(
+            groups = emptyList(),
+            appDailyLimits = mapOf(
+                "com.google.android.youtube" to 30,
+                "com.instagram.android" to 20
+            ),
+            domainDailyLimits = mapOf(
+                "youtube.com" to 30,
+                "reddit.com" to 15
+            ),
+            usageDateKey = todayKey,
+            appDailyUsageMs = mapOf(
+                "com.google.android.youtube" to 30 * 60_000L,
+                "com.instagram.android" to 12 * 60_000L
+            ),
+            domainDailyUsageMs = mapOf(
+                "youtube.com" to 30 * 60_000L,
+                "reddit.com" to 5 * 60_000L
+            )
+        )
+
+        // YouTube app & web exhausted -> blocked; Instagram & Reddit still have quota -> allowed
+        assertTrue(BlockEngine.isAppQuotaExhausted("com.google.android.youtube", state, todayMs))
+        assertTrue(BlockEngine.isAppActivelyBlocked("com.google.android.youtube", state, todayMs))
+        assertFalse(BlockEngine.isAppActivelyBlocked("com.instagram.android", state, todayMs))
+        assertEquals(8 * 60_000L, BlockEngine.remainingAppQuotaMs("com.instagram.android", state, todayMs))
+
+        assertTrue(BlockEngine.isDomainQuotaExhausted("youtube.com", state, todayMs))
+        assertEquals("youtube.com", BlockEngine.findBlockedDomainInBrowserBar("m.youtube.com/watch?v=1", state, todayMs))
+        assertNull(BlockEngine.findBlockedDomainInBrowserBar("reddit.com/r/kotlin", state, todayMs))
+        assertEquals("reddit.com", BlockEngine.findLimitedDomainInBrowserBar("reddit.com/r/kotlin", state, todayMs))
+
+        // Temporary 5-min extra unlock unblocks YouTube app
+        val withExtra = state.copy(appUnlocks = mapOf("com.google.android.youtube" to todayMs + 5 * 60_000L))
+        assertFalse(BlockEngine.isAppActivelyBlocked("com.google.android.youtube", withExtra, todayMs))
+        assertEquals(listOf(5), FocusState.QUOTA_EXTRA_DURATION_OPTIONS)
+
+        // Next day resets usage automatically
+        assertFalse(BlockEngine.isAppQuotaExhausted("com.google.android.youtube", state, tomorrowMs))
+        assertFalse(BlockEngine.isDomainQuotaExhausted("youtube.com", state, tomorrowMs))
+        val prunedTomorrow = BlockEngine.pruneExpired(state, tomorrowMs)
+        assertTrue(prunedTomorrow.appDailyUsageMs.isEmpty())
+        assertTrue(prunedTomorrow.domainDailyUsageMs.isEmpty())
+    }
 }

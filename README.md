@@ -1,6 +1,6 @@
 # FocusGuard
 
-Bloqueador de estudio ligero y sin conexión con **grupos independientes**, **temporizadores** (permanente o por horas/minutos) y **doble filtro de desbloqueo** (cuenta atrás activa + PIN personal). Disponible en este repositorio para:
+Bloqueador de estudio ligero y sin conexión con **grupos independientes**, **temporizadores** (permanente o por horas/minutos), **límites de uso diario individuales por app o web** (p. ej. YouTube 30 min/día, con un máximo estricto de **5 minutos extra** pasando los filtros al agotarse) y **doble filtro de desbloqueo** (cuenta atrás activa + PIN personal). Disponible en este repositorio para:
 
 - **Navegadores Chromium** (Chrome, Brave, Edge, Arc y Opera) — raíz del repositorio (Manifest V3)
 - **Móviles Android 8.0+** (bloquea tanto **apps instaladas** como **páginas web**) — carpeta [`android/`](android/)
@@ -63,7 +63,7 @@ La app en [`android/`](android/) (Kotlin + Jetpack Compose) replica la misma ló
 
 ### Instalación rápida en Android
 
-1. Descarga el archivo `FocusGuard-android-v1.0.0-debug.apk` desde la sección [**Releases**](https://github.com/victorvinsmoke/focus-guard/releases/latest) (o compílalo tú mismo siguiendo [`android/README.md`](android/README.md)).
+1. Descarga el archivo `FocusGuard-android-v1.1.0-debug.apk` desde la sección [**Releases**](https://github.com/victorvinsmoke/focus-guard/releases/latest) (o compílalo tú mismo siguiendo [`android/README.md`](android/README.md)).
 2. Abre el `.apk` en tu móvil e instálalo.
 3. Abre **FocusGuard**, pulsa **Abrir Ajustes de Accesibilidad** y activa **FocusGuard — Bloqueador de estudio**.
    - **Nota en Android 13 o superior:** si el interruptor aparece deshabilitado al instalar desde APK, entra en **Ajustes → Aplicaciones → FocusGuard → menú `⋮` (arriba derecha) → Permitir ajustes restringidos**, y vuelve a activarlo.

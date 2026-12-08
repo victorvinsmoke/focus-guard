@@ -502,6 +502,51 @@ p {
   border: 1px solid rgba(148, 163, 184, 0.1);
 }
 
+.tab-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 3px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.tab-switch-btn {
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.tab-switch-btn.active {
+  background: var(--primary-soft);
+  color: #e0e7ff;
+}
+
+.quota-track {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.16);
+  overflow: hidden;
+}
+
+.quota-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: #22d3ee;
+}
+
+.quota-fill.exhausted {
+  background: var(--danger);
+}
+
 .brand {
   display: flex;
   align-items: center;

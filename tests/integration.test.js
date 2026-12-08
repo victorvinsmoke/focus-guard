@@ -71,6 +71,7 @@ globalThis.chrome = {
     async setBadgeBackgroundColor() {}
   },
   tabs: {
+    onActivated: { addListener: () => {} },
     onUpdated: { addListener: () => {} },
     onRemoved: { addListener: () => {} },
     async query() {
@@ -80,6 +81,12 @@ globalThis.chrome = {
       updatedTabs.push({ tabId, ...props });
       const existingTab = openTabs.find((tab) => tab.id === tabId);
       if (existingTab && props.url) existingTab.url = props.url;
+    }
+  },
+  windows: {
+    onFocusChanged: { addListener: () => {} },
+    async getLastFocused() {
+      return { focused: false, tabs: [] };
     }
   }
 };
@@ -305,6 +312,60 @@ await test("SET_INITIAL_PIN, temporary 5m unlock + expiry re-block, and deactiva
   assert(deactivateDone.ok, "deactivate_group challenge should succeed");
   assert(deactivateDone.state.groups[0].mode === "off", "General group should now be off");
   assert(dynamicRules.length === 0, "All DNR rules should be cleared when no group is active");
+});
+
+await test("Daily limit enforces 5-min max extra after exhaustion and protects limit increases/removal", async () => {
+  const set30 = await dispatch({ type: "SET_DAILY_LIMIT", domain: "youtube.com", limitMinutes: 30 });
+  assert(set30.ok && set30.state.dailyLimits["youtube.com"] === 30, "Setting daily limit failed");
+
+  // Tightening to 20 min is immediate
+  const tighten20 = await dispatch({ type: "SET_DAILY_LIMIT", domain: "youtube.com", limitMinutes: 20 });
+  assert(tighten20.ok && tighten20.state.dailyLimits["youtube.com"] === 20, "Lowering daily limit should be instant");
+
+  // Increasing to 60 min without challenge must be rejected
+  const raise60 = await dispatch({ type: "SET_DAILY_LIMIT", domain: "youtube.com", limitMinutes: 60 });
+  assert(raise60.ok === false && raise60.code === "LIMIT_PROTECTED", "Increasing daily limit must require filters");
+
+  // Exhaust 20 min quota via simulated active session + quota alarm
+  sessionStore.fgActiveQuotaSession = { domain: "youtube.com", startedAt: Date.now() - 21 * 60_000 };
+  alarmHandler({ name: "quota:youtube.com" });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+
+  assert(
+    dynamicRules.some((rule) => rule.condition.urlFilter === "||youtube.com^"),
+    "Exhausted daily limit should add DNR block rule"
+  );
+
+  // Unlock challenge must reject 10 min and allow strictly 5 min extra
+  const startUnlock = await dispatch({ type: "START_CHALLENGE", action: "unlock", domain: "youtube.com" });
+  assert(startUnlock.ok && startUnlock.quotaExhausted === true, "Challenge should report quotaExhausted");
+  sessionStore.fgChallenges[startUnlock.challengeId].startedAt = Date.now() - 25_000;
+
+  const try10Min = await dispatch({
+    type: "COMPLETE_CHALLENGE",
+    challengeId: startUnlock.challengeId,
+    pin: "2468",
+    durationMinutes: 10
+  });
+  assert(try10Min.ok === false, "Quota-exhausted unlock must reject >5 minutes");
+
+  const ok5Min = await dispatch({
+    type: "COMPLETE_CHALLENGE",
+    challengeId: startUnlock.challengeId,
+    pin: "2468",
+    durationMinutes: 5
+  });
+  assert(ok5Min.ok === true, "Quota-exhausted unlock should allow 5 min extra");
+
+  // Remove limit via challenge
+  const startRemove = await dispatch({ type: "START_CHALLENGE", action: "remove_limit", domain: "youtube.com" });
+  sessionStore.fgChallenges[startRemove.challengeId].startedAt = Date.now() - 25_000;
+  const removed = await dispatch({
+    type: "COMPLETE_CHALLENGE",
+    challengeId: startRemove.challengeId,
+    pin: "2468"
+  });
+  assert(removed.ok && removed.state.dailyLimits["youtube.com"] === undefined, "remove_limit failed");
 });
 
 const passed = results.filter((entry) => entry.ok).length;

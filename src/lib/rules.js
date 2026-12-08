@@ -1,3 +1,5 @@
+import { getLocalDateKey } from "./time.js";
+
 export function isBlockerPaused(state, now = Date.now()) {
   return Boolean(state?.pausedUntil && state.pausedUntil > now);
 }
@@ -14,6 +16,29 @@ export function isGroupActive(group, now = Date.now()) {
     return typeof group.blockedUntil === "number" && group.blockedUntil > now;
   }
   return false;
+}
+
+export function getDomainUsedTodayMs(domain, state, now = Date.now()) {
+  if (!domain || !state?.dailyUsage) return 0;
+  if (state.dailyUsage.date !== getLocalDateKey(now)) return 0;
+  const used = state.dailyUsage.domains?.[domain];
+  return typeof used === "number" && used > 0 ? used : 0;
+}
+
+export function getDomainDailyLimitMs(domain, state) {
+  const minutes = state?.dailyLimits?.[domain];
+  return typeof minutes === "number" && minutes > 0 ? minutes * 60_000 : null;
+}
+
+export function getRemainingDailyQuotaMs(domain, state, now = Date.now()) {
+  const limitMs = getDomainDailyLimitMs(domain, state);
+  if (limitMs === null) return null;
+  return Math.max(0, limitMs - getDomainUsedTodayMs(domain, state, now));
+}
+
+export function isDomainQuotaExhausted(domain, state, now = Date.now()) {
+  const remaining = getRemainingDailyQuotaMs(domain, state, now);
+  return remaining !== null && remaining <= 0;
 }
 
 export function getActiveGroupsForDomain(domain, state, now = Date.now()) {
@@ -40,15 +65,26 @@ export function getActiveGroupDomains(state, now = Date.now()) {
   return Array.from(activeDomains).sort();
 }
 
+export function getAllEnforcedBlockedDomains(state, now = Date.now()) {
+  const enforced = new Set(getActiveGroupDomains(state, now));
+  for (const domain of Object.keys(state?.dailyLimits || {})) {
+    if (isDomainQuotaExhausted(domain, state, now)) {
+      enforced.add(domain);
+    }
+  }
+  return Array.from(enforced).sort();
+}
+
 export function isDomainActivelyBlocked(domain, state, now = Date.now()) {
   if (!domain || isBlockerPaused(state, now)) return false;
-  return getActiveGroupDomains(state, now).includes(domain) && !isDomainTemporarilyUnlocked(domain, state, now);
+  if (isDomainTemporarilyUnlocked(domain, state, now)) return false;
+  return getAllEnforcedBlockedDomains(state, now).includes(domain);
 }
 
 export function buildBlockingRules(state, now = Date.now()) {
   if (isBlockerPaused(state, now)) return [];
 
-  const blockedDomains = getActiveGroupDomains(state, now).filter(
+  const blockedDomains = getAllEnforcedBlockedDomains(state, now).filter(
     (domain) => !isDomainTemporarilyUnlocked(domain, state, now)
   );
 

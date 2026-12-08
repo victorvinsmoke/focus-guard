@@ -1,10 +1,12 @@
-import { clampWaitSeconds } from "./challenge.js";
+import { clampWaitSeconds, parseDailyLimitMinutes } from "./challenge.js";
 import { normalizeDomain } from "./domain.js";
+import { getLocalDateKey } from "./time.js";
 
 const STATE_KEY = "focusGuardState";
 const CHALLENGES_KEY = "fgChallenges";
 const TAB_TARGETS_KEY = "fgTabTargets";
 const SETTINGS_SESSION_KEY = "fgSettingsSessionUntil";
+const QUOTA_SESSION_KEY = "fgActiveQuotaSession";
 
 export const DEFAULT_GROUP_ID = "general";
 export const MAX_GROUP_NAME_LENGTH = 40;
@@ -55,6 +57,7 @@ function sanitizeGroup(rawGroup, now, fallbackId) {
 
 export function sanitizeState(rawState, now = Date.now()) {
   const source = rawState && typeof rawState === "object" ? rawState : {};
+  const todayKey = getLocalDateKey(now);
 
   let groups = [];
   if (Array.isArray(source.groups)) {
@@ -89,7 +92,38 @@ export function sanitizeState(rawState, now = Date.now()) {
     ];
   }
 
-  const knownDomains = new Set();
+  const dailyLimits = {};
+  if (source.dailyLimits && typeof source.dailyLimits === "object") {
+    for (const [rawDomain, rawMinutes] of Object.entries(source.dailyLimits)) {
+      const normalized = normalizeDomain(rawDomain);
+      const minutes = parseDailyLimitMinutes(rawMinutes);
+      if (normalized && minutes) {
+        dailyLimits[normalized] = minutes;
+      }
+    }
+  }
+
+  const usageDomains = {};
+  if (
+    source.dailyUsage &&
+    typeof source.dailyUsage === "object" &&
+    source.dailyUsage.date === todayKey &&
+    source.dailyUsage.domains &&
+    typeof source.dailyUsage.domains === "object"
+  ) {
+    for (const [domain, usedMs] of Object.entries(source.dailyUsage.domains)) {
+      if (
+        domain in dailyLimits &&
+        typeof usedMs === "number" &&
+        Number.isFinite(usedMs) &&
+        usedMs > 0
+      ) {
+        usageDomains[domain] = Math.round(usedMs);
+      }
+    }
+  }
+
+  const knownDomains = new Set(Object.keys(dailyLimits));
   for (const group of groups) {
     for (const domain of group.domains) {
       knownDomains.add(domain);
@@ -127,6 +161,11 @@ export function sanitizeState(rawState, now = Date.now()) {
 
   return {
     groups,
+    dailyLimits,
+    dailyUsage: {
+      date: todayKey,
+      domains: usageDomains
+    },
     unlocks,
     pausedUntil,
     settings: {
@@ -138,7 +177,7 @@ export function sanitizeState(rawState, now = Date.now()) {
 }
 
 export function toPublicState(state) {
-  const allDomains = new Set();
+  const allDomains = new Set(Object.keys(state.dailyLimits || {}));
   const groups = state.groups.map((group) => {
     for (const domain of group.domains) allDomains.add(domain);
     return {
@@ -152,6 +191,11 @@ export function toPublicState(state) {
 
   return {
     groups,
+    dailyLimits: { ...(state.dailyLimits || {}) },
+    dailyUsage: {
+      date: state.dailyUsage?.date || getLocalDateKey(),
+      domains: { ...(state.dailyUsage?.domains || {}) }
+    },
     blockedDomains: Array.from(allDomains).sort(),
     unlocks: { ...state.unlocks },
     pausedUntil: state.pausedUntil,
@@ -179,7 +223,7 @@ export async function updateState(updater) {
   return saveState(updated);
 }
 
-// Session storage persists ephemeral challenge tokens and tab URLs across MV3 service worker suspension.
+// Session storage persists ephemeral challenge tokens, tab URLs, and active quota timer across MV3 suspension.
 async function getSessionMap(storageKey) {
   const stored = await chrome.storage.session.get(storageKey);
   const map = stored[storageKey];
@@ -249,4 +293,16 @@ export async function getSettingsSessionUntil() {
   const stored = await chrome.storage.session.get(SETTINGS_SESSION_KEY);
   const expiresAt = stored[SETTINGS_SESSION_KEY];
   return typeof expiresAt === "number" ? expiresAt : null;
+}
+
+export async function setActiveQuotaSession(session) {
+  await chrome.storage.session.set({ [QUOTA_SESSION_KEY]: session || null });
+}
+
+export async function getActiveQuotaSession() {
+  const stored = await chrome.storage.session.get(QUOTA_SESSION_KEY);
+  const session = stored[QUOTA_SESSION_KEY];
+  return session && typeof session.domain === "string" && typeof session.startedAt === "number"
+    ? session
+    : null;
 }
