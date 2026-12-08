@@ -3,3 +3,11 @@ Thumbs.db
 *.log
 *.crx
 *.pem
+
+# Android build & local SDK config
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+android/*.iml

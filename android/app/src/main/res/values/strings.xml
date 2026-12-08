@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">FocusGuard</string>
+    <string name="accessibility_service_label">FocusGuard — Bloqueador de estudio</string>
+    <string name="accessibility_service_description" formatted="false">Detecta cuándo abres una app o una web bloqueada en tu navegador para mostrar la pantalla de espera y PIN. Funciona 100 % sin conexión y nunca guarda ni envía tu historial.</string>
+</resources>

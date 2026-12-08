@@ -1,31 +1,87 @@
 # FocusGuard
 
-FocusGuard es una extensión Manifest V3 para navegadores basados en Chromium (Chrome, Brave, Edge, Arc y Opera) que bloquea dominios distractores durante sesiones de estudio y exige superar dos filtros antes de conceder acceso temporal o relajar reglas activas.
+Bloqueador de estudio ligero y sin conexión con **grupos independientes**, **temporizadores** (permanente o por horas/minutos) y **doble filtro de desbloqueo** (cuenta atrás activa + PIN personal). Disponible en este repositorio para:
 
-## Cómo funciona
+- **Navegadores Chromium** (Chrome, Brave, Edge, Arc y Opera) — raíz del repositorio (Manifest V3)
+- **Móviles Android 8.0+** (bloquea tanto **apps instaladas** como **páginas web**) — carpeta [`android/`](android/)
 
-Los sitios se organizan en grupos independientes. Cada grupo puede estar bloqueado de forma permanente, activado con un temporizador (30 min, 1 h, 2 h, 4 h o una duración personalizada entre 5 minutos y 24 horas) o guardado en estado inactivo para activarlo en un clic al empezar a estudiar. Cuando vence un temporizador, el grupo pasa a inactivo automáticamente sin desbloquear dominios que sigan cubiertos por otro grupo activo.
+---
 
-Para abrir un sitio bloqueado hay que pasar dos filtros seguidos: una cuenta atrás activa (20 segundos por defecto, configurable entre 5 y 120s) que se detiene si cambias de pestaña o pierdes el foco, y un PIN o contraseña personal guardado localmente como hash PBKDF2-SHA256 con salt aleatorio. Al superarlos, puedes desbloquear el dominio durante 5, 10 o 15 minutos; cuando el tiempo expira, las pestañas abiertas en ese dominio vuelven a bloquearse.
+## Extensión para Chrome / Chromium
 
-La protección sigue una regla asimétrica: crear grupos, añadir páginas, activar bloqueos o ampliar temporizadores se aplica al instante. Desactivar o eliminar un grupo activo, quitar dominios de un grupo en marcha, pausar el bloqueador o reducir los filtros requiere completar el mismo reto. También incluye exportación e importación aditiva de grupos en JSON.
+Los sitios se organizan en grupos independientes (permanente, temporizador de 5 min a 24 h o inactivo). Para abrir una web bloqueada debes superar la cuenta atrás activa (se pausa si cambias de pestaña) y tu PIN personal (PBKDF2-SHA256), tras lo cual puedes elegir un acceso temporal de 5, 10 o 15 minutos.
 
-## Instalación local
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <img src="docs/images/chrome-popup.png" alt="Popup de FocusGuard en Chrome" width="240" /><br />
+      <sub>Popup con grupos y temporizadores</sub>
+    </td>
+    <td align="center" width="34%">
+      <img src="docs/images/chrome-blocked.png" alt="Pantalla de bloqueo con filtros" width="300" /><br />
+      <sub>Pantalla de bloqueo con doble filtro</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/images/chrome-options.png" alt="Página de configuración" width="300" /><br />
+      <sub>Configuración de PIN, espera y grupos</sub>
+    </td>
+  </tr>
+</table>
 
-1. Clona o descarga este repositorio (no necesita paso de compilación ni dependencias externas).
+### Instalación en Chrome / Brave / Edge
+
+No requiere compilación ni dependencias externas:
+
+1. Clona o descarga este repositorio.
 2. Abre `chrome://extensions` (o `brave://extensions` / `edge://extensions`).
 3. Activa el **Modo de desarrollador** en la esquina superior derecha.
-4. Pulsa **Cargar descomprimida** y selecciona la carpeta del repositorio.
-5. Abre **Configuración** desde el icono de FocusGuard para definir tu PIN y crear tus grupos.
+4. Pulsa **Cargar descomprimida** y selecciona la carpeta raíz de este repositorio.
+5. Abre **Configuración** desde el icono de FocusGuard para definir tu PIN y tus grupos.
 
-## Estructura
+---
+
+## App nativa para Android
+
+La app en [`android/`](android/) (Kotlin + Jetpack Compose) replica la misma lógica bloqueando **apps instaladas** (Instagram, TikTok, YouTube, juegos…) y **dominios web** en los navegadores más usados (Chrome, Brave, Edge, Firefox, Samsung Internet, Opera, Vivaldi y DuckDuckGo), con consumo mínimo de batería y **sin permiso de `INTERNET`**.
+
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <img src="docs/images/android-groups.png" alt="Grupos y temporizadores en Android" width="230" /><br />
+      <sub>Grupos de apps y webs con temporizadores</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/images/android-blocked.png" alt="Pantalla de bloqueo sobre una app" width="230" /><br />
+      <sub>Bloqueo con cuenta atrás activa y PIN</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/images/android-settings.png" alt="Ajustes y privacidad en Android" width="230" /><br />
+      <sub>Seguridad, PIN PBKDF2 y cuenta atrás</sub>
+    </td>
+  </tr>
+</table>
+
+### Instalación rápida en Android
+
+1. Descarga el archivo `FocusGuard-android-v1.0.0-debug.apk` desde la sección [**Releases**](https://github.com/victorvinsmoke/focus-guard/releases/latest) (o compílalo tú mismo siguiendo [`android/README.md`](android/README.md)).
+2. Abre el `.apk` en tu móvil e instálalo.
+3. Abre **FocusGuard**, pulsa **Abrir Ajustes de Accesibilidad** y activa **FocusGuard — Bloqueador de estudio**.
+   - **Nota en Android 13 o superior:** si el interruptor aparece deshabilitado al instalar desde APK, entra en **Ajustes → Aplicaciones → FocusGuard → menú `⋮` (arriba derecha) → Permitir ajustes restringidos**, y vuelve a activarlo.
+4. Configura tu PIN en **Ajustes y seguridad** y crea tus grupos de estudio.
+
+Para instrucciones detalladas de compilación, auditoría de permisos y pruebas de la app Android, consulta [`android/README.md`](android/README.md).
+
+---
+
+## Estructura del repositorio
 
 ```text
-├── manifest.json
-├── icons/                # Iconos PNG (16, 48 y 128 px)
-├── src/
-│   ├── background.js     # Service worker (reglas DNR, alarmas y validación de retos)
-│   ├── lib/              # Dominios, PBKDF2, reglas, retos, formato de tiempo y storage
-│   └── ui/               # Popup, pantalla de bloqueo y página de configuración
-└── tests/                # Pruebas unitarias y de integración en Chromium
+├── manifest.json          # Extensión Chromium (Manifest V3)
+├── icons/                 # Iconos de la extensión
+├── src/                   # Service worker, lógica pura y UI de la extensión
+├── tests/                 # Pruebas unitarias y de integración en Chromium
+├── android/               # App nativa Android (Kotlin + Jetpack Compose)
+│   ├── README.md          # Guía de instalación, compilación y seguridad Android
+│   └── app/               # Código fuente, manifiesto endurecido y pruebas JUnit
+└── docs/images/           # Capturas de pantalla para la documentación
 ```
